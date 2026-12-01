@@ -909,55 +909,490 @@ P2 is implementation-ready only if these scenarios have deterministic expected o
 14. Existing `queryLatestEntities` callers may retain their interface while the backing source migrates away from history.
 15. After P2 certification, retention of historical RAW is no longer a prerequisite for LIVE/UI/Modbus correctness.
 
-## 7. P3 — Historical rollup contract
+## 7. P3 — Historical Rollup Contract
 
-### 7.1 Canonical rollup grain
+**P3 status:** planned/frozen for implementation design. No code or schema change is authorized by this section alone.
 
-Primary long-term rollups are per canonical circuit/point, not duplicated per every parent level.
+P3 defines the permanent historical knowledge that survives after RAW telemetry is retired. Its purpose is not merely to reduce row count; it must preserve enough electrical, statistical, quality and topology information that old periods remain operationally useful and mathematically composable.
 
-The rollup preserves the topology identifiers valid for that historical observation so parent-level queries can aggregate without using today's topology.
+### 7.1 Existing historical behavior to replace carefully
 
-### 7.2 V/I/P fields retained per bucket
+Current `main` has two historical patterns:
 
-For voltage, current and power retain at least:
+- generic BFDB history buckets each point and then uses `AVG(voltage_v)`, `AVG(current_a)`, `AVG(power_w)`, `AVG(energy_kwh)`;
+- SNMP feed history already computes trapezoidal interval energy plus `covered_seconds`, sample count and paired-sample count.
 
-- first;
-- last;
-- min;
-- max;
-- avg;
+The generic `AVG(energy_kwh)` semantic cannot represent canonical lifetime or period consumption after P1.
+
+The current composition history also chooses the latest breaker sample inside a bucket and then reuses the LIVE hierarchy projection. That behavior remains useful for a "state snapshot" view, but it is not sufficient as the only permanent statistical history because it loses min/max/variance and intra-bucket energy.
+
+P3 therefore introduces a permanent statistical/energy rollup contract without removing compatibility APIs during migration.
+
+### 7.2 Storage tiers
+
+The target historical tiers are:
+
+```text
+RAW / HOT
+  highest retained fidelity
+  finite and storage-pressure managed
+        |
+        v
+HOURLY / WARM
+  permanent canonical historical baseline
+        |
+        v
+DAILY / WARM
+  permanent merge of hourly state
+        |
+        v
+MONTHLY / WARM
+  permanent merge of daily/hourly state
+```
+
+Separately permanent and outside this chain:
+
+- P1 Energy State / lifetime / epochs;
+- P2 Durable Current State;
+- audit/reconciliation ledgers;
+- topology/binding authority.
+
+**HOURLY is the minimum permanent historical replacement for RAW.**
+
+Daily and monthly exist for long-range query efficiency and reporting, but they must be exactly reproducible from permanent lower-tier rollups.
+
+### 7.3 Canonical rollup grain
+
+The primary rollup grain is:
+
+`time bucket + canonical electrical identity + historical provenance segment`
+
+A provenance segment includes enough dimensions to prevent incompatible observations from being merged silently:
+
+- canonical breaker/circuit/AccessPort identity;
+- source identity;
+- device ID;
+- shelf ID where applicable;
+- frame ID where applicable;
+- panel ID where applicable;
+- raw/source point identity where applicable;
+- calibration version;
+- authority version;
+- energy epoch/version;
+- topology/membership identity as observed at that time.
+
+A breaker moved from B3 to B4 inside the same hour therefore produces separate provenance segments for that hour. A later parent query can attribute each segment to the historically correct parent.
+
+Rollups are **not** duplicated for every diagram or every generic parent object. Parent history is normally derived from unique canonical child rollups using P0 aggregation semantics.
+
+### 7.4 Canonical bucket clock
+
+Canonical persistence timestamps remain UTC.
+
+Permanent rollup buckets are aligned in UTC:
+
+- hourly: UTC hour;
+- daily: UTC day;
+- monthly: UTC calendar month.
+
+This prevents host-local-time and daylight-saving changes from mutating historical bucket identity.
+
+UI/API presentation may convert timestamps to the configured site/operator timezone.
+
+If a future reporting requirement needs a different local business-calendar boundary, that is a query/reporting projection from permanent hourly data; it does not rewrite the canonical UTC rollups.
+
+### 7.5 V/I/P mergeable statistical state
+
+A rollup must never depend on `AVG(AVG(...))`.
+
+For each of Voltage, Current and Power, the logical permanent state retains enough information to merge lower buckets exactly:
+
+- `first_value`;
+- `first_at`;
+- `last_value`;
+- `last_at`;
+- `min_value`;
+- `max_value`;
+- `valid_count`;
+- `sum_value`;
+- a mergeable second statistical moment (`sum_squares`, Welford/Chan `M2`, or an equivalent numerically stable representation);
+- quality distribution/counters;
+- provenance/derivation counters where needed.
+
+From that state the query layer can derive:
+
+- sample-weighted average;
 - standard deviation;
-- sample count;
-- valid sample count;
-- coverage/covered seconds;
-- quality.
+- first/last;
+- min/max.
 
-### 7.3 Energy fields retained per bucket
+The exact physical formula/state representation is selected during schema design, but it MUST support mathematically correct hourly -> daily -> monthly merging.
 
-For energy retain:
+A parent or higher-tier bucket cannot be produced by averaging child averages unless they have exactly equal valid counts and the contract explicitly proves equivalence.
 
-- lifetime at bucket start where available;
-- lifetime at bucket end where available;
-- accepted delta/consumption;
-- integrated interval count;
+### 7.6 Counts and quality
+
+Each metric/bucket must distinguish at least:
+
+- observations/events considered;
+- metric-present count;
+- valid count;
+- estimated/partial quality count where the existing metric quality provides those states;
+- gap/coverage information where temporal continuity matters.
+
+Existing metric qualities `GOOD`, `ESTIMATED`, and `PARTIAL` must remain attributable instead of disappearing into one average.
+
+When a source has a certified expected cadence, rollups may additionally retain:
+
+- expected sample count;
+- missing sample count;
+- coverage ratio.
+
+When expected cadence is unknown, the system must not invent an expected count.
+
+Historical quality is a statement about evidence completeness, not LIVE staleness. A 2025 bucket is not "STALE" merely because it is old.
+
+### 7.7 Energy rollup state
+
+Energy is rolled up from **accepted P1 integration intervals/deltas**, never by averaging lifetime values.
+
+For each canonical energy identity/provenance segment, retain logically:
+
+- `lifetime_start_kwh` — first canonical lifetime boundary in the bucket/segment;
+- `lifetime_end_kwh` — last canonical lifetime boundary in the bucket/segment;
+- `energy_delta_kwh` — sum of accepted consumption intervals allocated to the bucket;
+- `reconciliation_adjustment_kwh` — explicit audited lifetime adjustment applied in the bucket, normally zero;
+- `covered_seconds` — duration represented by accepted integration intervals;
+- `integrated_intervals`;
+- `gap_intervals`;
+- epoch/authority version;
+- quality/coverage metadata.
+
+For normal continuous operation:
+
+```text
+lifetime_end
+=
+lifetime_start
++ energy_delta
++ reconciliation_adjustment
+```
+
+subject to segment/bucket boundaries.
+
+A gap contributes zero **accepted delta** but is recorded as lost/unknown coverage. It is never semantically interpreted as measured zero consumption.
+
+### 7.8 Energy interval allocation at bucket boundaries
+
+An accepted P1 interval may cross a rollup boundary.
+
+Example:
+
+```text
+10:59:30  P1
+11:00:30  P2
+```
+
+The full trapezoidal interval must **not** be assigned arbitrarily to 10:00 or 11:00.
+
+The interval is deterministically split at the exact bucket boundary using the same linear-power assumption already implied by trapezoidal integration.
+
+Conceptually:
+
+```text
+10:59:30 -------- 11:00:00 -------- 11:00:30
+       part A          |                part B
+                       boundary
+```
+
+`part A + part B = original accepted interval delta`
+
+within numeric tolerance.
+
+This rule is necessary so:
+
+- hourly energy sums exactly to daily/monthly energy;
+- arbitrary historical ranges do not shift one polling interval across the requested boundary;
+- RAW retirement does not change period totals.
+
+Implementation therefore must retain or atomically project enough accepted-interval evidence to perform deterministic boundary splitting.
+
+### 7.9 First/last semantics
+
+`first` and `last` are ordered by canonical observation/integration time, not by insertion order or database row ID.
+
+When merging hourly -> daily -> monthly:
+
+- first = value with the earliest `first_at`;
+- last = value with the latest `last_at`;
+- min = minimum of child minima;
+- max = maximum of child maxima;
+- counts = sum of child counts;
+- statistical moments = merge, not average;
+- energy delta = sum of child energy deltas;
+- covered seconds = sum of child covered seconds;
+- reconciliation adjustments = sum of child adjustments.
+
+### 7.10 Hourly as permanent historical truth
+
+Once an hourly bucket/provenance segment is frozen, it becomes the permanent minimum-resolution truth for that historical period after RAW deletion.
+
+Hourly must preserve enough information to answer, after RAW removal:
+
+- what was the first/last V/I/P value in the hour;
+- minimum and maximum;
+- average;
+- variation/standard deviation;
+- how many valid observations existed;
+- evidence quality;
+- how much energy was accepted during the hour;
+- how much of the hour was actually covered by accepted integration;
+- which breaker/source/topology/calibration/epoch produced it.
+
+What is intentionally lost after RAW retirement is the exact sub-hour sequence, unless COLD archive is available.
+
+### 7.11 Daily and monthly composition
+
+Daily is derived canonically from hourly.
+
+Monthly is derived canonically from daily and/or verified hourly using the same merge algebra.
+
+No tier is allowed to change metric semantics.
+
+Therefore:
+
+```text
+SUM(hourly.energy_delta_kwh for UTC day)
+=
+daily.energy_delta_kwh
+
+SUM(daily.energy_delta_kwh for UTC month)
+=
+monthly.energy_delta_kwh
+```
+
+within defined numeric tolerance.
+
+And for sample statistics:
+
+```text
+daily.avg
+!= AVG(hourly.avg)     // forbidden shortcut
+
+daily.avg
+= merged hourly sum / merged hourly valid_count
+```
+
+The same principle applies to standard deviation using mergeable statistical moments.
+
+### 7.12 Topology history
+
+The existing RAW breaker history already captures physical identifiers such as shelf/frame/panel/breaker IDs. P3 preserves those historical dimensions into the rollup.
+
+Historical parent attribution must use the dimensions captured in the rollup period, not today's topology path.
+
+If a breaker changes membership during a bucket:
+
+- the bucket is split by provenance/topology segment;
+- each segment contributes to the correct historical parent;
+- later UI aggregation may visually combine segments only when doing so does not destroy historical attribution.
+
+Names/labels may be resolved from historical metadata where available, but stable IDs remain the aggregation key.
+
+### 7.13 Contract-specific cross-source aggregates
+
+Generic Panel/Frame/Shelf/Chassis totals should remain derivable from canonical child rollups.
+
+However, an existing certified contract such as QDF E1 has eligibility rules that depend on simultaneous evidence across multiple feeds:
+
+- inventory completeness;
+- expected feed presence;
+- matched sample counts;
+- matched coverage;
+- timestamp alignment.
+
+Those exact cross-feed eligibility facts may not be reconstructible later from independent per-feed summary statistics after RAW is deleted.
+
+Therefore P3 permits a **contract-specific certified aggregate rollup** for such cases.
+
+For QDF E1, the permanent rollup may retain a verified QDF-total energy bucket containing:
+
+- accepted total energy delta;
+- expected feed count;
+- contributing feed count;
+- alignment/eligibility result;
 - covered seconds;
-- quality/coverage;
-- energy epoch/version.
+- bucket quality;
+- contract/profile version.
 
-Energy is never represented by `AVG(lifetime)`.
+This materialized aggregate is a certified projection/evidence artifact, not a second source of breaker truth.
 
-### 7.4 Permanent layers
+### 7.14 Open, finalized and frozen rollups
 
-Target online layers:
+Each rollup bucket/segment has lifecycle:
 
-- RAW / HOT — highest available fidelity, finite;
-- HOURLY / WARM — permanent online historical baseline;
-- DAILY / WARM — permanent;
-- MONTHLY / WARM — permanent;
-- CURRENT STATE — permanent;
-- ENERGY LIFETIME / EPOCHS — permanent.
+```text
+OPEN
+  -> FINALIZED
+  -> FROZEN
+```
 
-Hourly permanence is intentional: it preserves useful V/I/P fluctuation detail for old years even after RAW has been removed.
+**OPEN**
+
+- may receive normal late-arriving canonical evidence inside the configured lateness window;
+- may be recomputed while RAW is still authoritative/available.
+
+**FINALIZED**
+
+- normal lateness window has closed;
+- integrity checks have passed;
+- bucket is stable for downstream daily/monthly composition;
+- controlled rebuild is still possible while underlying evidence remains retained.
+
+**FROZEN**
+
+- bucket is the permanent surviving representation for that period;
+- automatic refresh from RAW is disabled;
+- destructive RAW retirement may proceed when the full retention gate is satisfied;
+- later corrections require explicit reconciliation/revision, not silent refresh.
+
+The allowed lateness/finalization window is source/profile configuration, not a universal hard-coded duration.
+
+### 7.15 Late evidence after freeze
+
+An observation that arrives after the affected rollup period is FROZEN:
+
+- is not silently merged into the frozen historical truth;
+- is retained as late/reconciliation evidence if policy allows;
+- creates an operator/audit-visible correction requirement;
+- may produce a versioned rollup revision only through explicit reconciliation.
+
+This prevents an old year from changing silently after its RAW evidence has already been retired/exported.
+
+### 7.16 Rollup revision/provenance
+
+Permanent rollups need provenance sufficient to audit how they were produced.
+
+Logical metadata includes:
+
+- rollup schema/version;
+- bucket resolution;
+- bucket start/end;
+- source/provenance segment;
+- source watermark/input range;
+- revision;
+- lifecycle state;
+- finalized/frozen timestamp;
+- creation/update timestamp;
+- reconciliation reference when revised.
+
+A revision never silently overwrites audit history without trace.
+
+### 7.17 RAW retirement dependency
+
+RAW is not deletable merely because an hourly row exists.
+
+For a historical range to become RAW-retirement eligible:
+
+1. all relevant canonical identities/segments have permanent hourly coverage or explicit no-data/gap evidence;
+2. hourly statistical/energy integrity checks pass;
+3. P1 lifetime reconciliation for the range is consistent;
+4. contract-specific cross-source aggregates required for certified behavior are preserved;
+5. required archive policy is satisfied;
+6. the hourly range is FROZEN;
+7. daily rollup is present or reproducible from permanent hourly;
+8. monthly rollup may remain OPEN for the current calendar month because it is reproducible from permanent daily/hourly.
+
+Thus RAW retirement does **not** need to wait until the end of a month, but it can never outrun the permanent hourly truth.
+
+### 7.18 Rollup integrity checks
+
+Before a bucket/range is frozen, validate at least:
+
+- first/last timestamps lie inside the segment/bucket;
+- `min <= avg <= max` where valid count > 0;
+- valid counts and quality counts are internally consistent;
+- statistical moments are finite;
+- energy delta is non-negative under the current authority contract;
+- covered seconds are non-negative and do not exceed the mathematically possible covered duration for the segment;
+- lifetime start/end reconcile with delta + explicit adjustments within tolerance;
+- hourly -> daily energy sums reconcile;
+- daily -> monthly energy sums reconcile when the month is closed;
+- topology/provenance dimensions are not ambiguous;
+- no canonical identity is double-counted inside a parent aggregate.
+
+Failure leaves the range non-FROZEN and non-deletable.
+
+### 7.19 Query semantics after RAW deletion
+
+After RAW deletion, a historical query must be able to distinguish:
+
+```text
+resolution = HOURLY
+sourceTier = WARM
+rawAvailable = false
+```
+
+from a recent raw query.
+
+The system must never fabricate sub-hour points by interpolation solely to make an old chart look smoother.
+
+For an old day whose RAW has been retired, 24 hourly points (or the actual available hourly provenance segments merged for presentation) are legitimate. Reconstructing 288 fake five-minute points is not.
+
+### 7.20 Migration/backfill strategy
+
+P3 migration is non-destructive:
+
+1. backfill HOURLY from retained RAW;
+2. independently compute selected validation periods directly from RAW;
+3. derive DAILY from HOURLY;
+4. derive MONTHLY from DAILY/HOURLY;
+5. compare direct-vs-composed statistics and energy;
+6. create contract-specific QDF aggregate rollups where required;
+7. mark verified historical watermarks;
+8. only after P1/P2/P3 reconciliation may ranges advance toward FROZEN.
+
+Existing APIs continue reading the old path during shadow comparison until P4 switches query routing.
+
+### 7.21 P3 acceptance scenarios
+
+P3 is implementation-ready only if these scenarios have deterministic expected outcomes:
+
+1. **Stable signal:** constant V/I/P produces identical min/max/avg and near-zero variance.
+2. **Variable signal:** two buckets with equal average but different variation remain distinguishable by min/max/stddev.
+3. **Unequal sample counts:** daily average is weighted by valid counts, not AVG(hourly average).
+4. **Boundary energy interval:** an interval crossing 11:00 is split; both hourly pieces sum to the original P1 delta.
+5. **Gap:** energy coverage records the gap and does not report missing consumption as zero.
+6. **Calibration boundary:** rollup retains separate provenance segments and never merges incompatible calibration evidence silently.
+7. **Topology move:** one hour containing B3 -> B4 preserves both historical parent segments.
+8. **Source/epoch change:** lifetime continuity is preserved while provenance remains separated.
+9. **Manual reconciliation:** adjustment is explicit and lifetime start/end remain explainable.
+10. **Hourly -> daily:** statistics and energy reconcile exactly within numeric tolerance.
+11. **Daily -> monthly:** closed-month statistics and energy reconcile.
+12. **QDF E1:** certified cross-feed eligibility/total remains reproducible after underlying RAW deletion.
+13. **RAW deleted:** old V/I/P min/max/avg/stddev and energy delta remain queryable.
+14. **No RAW:** system does not invent five-minute historical detail.
+15. **Late-after-freeze:** frozen bucket is not silently rewritten.
+16. **Parent aggregation:** same breaker displayed in several diagrams contributes once.
+17. **Current month:** old eligible RAW may be retired before monthly closure because permanent hourly/daily remain sufficient.
+
+### 7.22 P3 frozen invariants
+
+1. HOURLY is permanent and is the minimum historical replacement for RAW.
+2. Daily/monthly are composable from permanent lower-tier state.
+3. No `AVG(AVG(...))` shortcut is permitted for unequal sample populations.
+4. Energy is SUM of accepted interval deltas, never AVG of lifetime.
+5. Energy intervals crossing bucket boundaries are split deterministically.
+6. Missing/gap coverage is preserved and never converted into zero consumption.
+7. Historical topology/provenance is frozen with the observation period.
+8. Calibration/source/authority/epoch boundaries are not silently merged.
+9. Permanent rollups retain enough merge state to compute avg/stddev correctly.
+10. Contract-specific multi-feed eligibility may be materialized when it cannot be reconstructed from independent child summaries.
+11. A frozen period cannot be silently mutated by late data.
+12. RAW cannot be retired until permanent hourly truth for the same range is verified and frozen.
+13. Historical resolution may decrease; electrical knowledge and quality evidence remain.
+14. Old charts must expose their actual resolution/tier rather than fabricate detail.
+15. P3 rollups do not replace P1 lifetime or P2 Current State.
 
 ## 8. P4 — Historical query contract
 

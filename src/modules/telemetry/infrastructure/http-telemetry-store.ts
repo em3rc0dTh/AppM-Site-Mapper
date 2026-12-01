@@ -20,6 +20,9 @@ export interface SerializedTelemetryStoreReading {
   readonly state?: string;
   readonly voltageV?: number;
   readonly currentA?: number;
+  readonly rawCurrentA?: number;
+  readonly currentCalibrationFactor?: number;
+  readonly currentCalibrationVersion?: string;
   readonly powerW?: number;
   readonly energyKwh?: number;
 }
@@ -68,6 +71,15 @@ export function serializeTelemetryStoreSample(
         ...(reading.state ? { state: reading.state.value } : {}),
         ...(reading.metrics.voltageV ? { voltageV: reading.metrics.voltageV.value } : {}),
         ...(reading.metrics.currentA ? { currentA: reading.metrics.currentA.value } : {}),
+        ...(reading.metrics.currentA?.rawValue !== undefined
+          ? { rawCurrentA: reading.metrics.currentA.rawValue }
+          : {}),
+        ...(reading.metrics.currentA?.calibrationFactor !== undefined
+          ? { currentCalibrationFactor: reading.metrics.currentA.calibrationFactor }
+          : {}),
+        ...(reading.metrics.currentA?.calibrationVersion
+          ? { currentCalibrationVersion: reading.metrics.currentA.calibrationVersion }
+          : {}),
         ...(reading.metrics.powerW ? { powerW: reading.metrics.powerW.value } : {}),
         ...(reading.metrics.energyKwh ? { energyKwh: reading.metrics.energyKwh.value } : {}),
       } satisfies SerializedTelemetryStoreReading,

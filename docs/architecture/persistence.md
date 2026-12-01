@@ -59,3 +59,19 @@ PowerPath is a separate aggregate.
 - `APP_PERSISTENCE=memory` — test/development adapter only.
 
 Production rejects memory mode.
+
+
+## CAL-01 calibration persistence
+
+A Circuit Breaker Equipment may contain optional `currentCalibration.versions[]` as canonical technical configuration. This is stored with the Equipment topology document so calibration changes use the same atomic Equipment persistence boundary.
+
+Each version contains `version`, `factor`, `validFrom`, optional `validTo` and `status`. Only one version may be ACTIVE.
+
+TimescaleDB stores measurement-time provenance separately:
+
+- `current_a` — effective/operational current;
+- `raw_current_a` — source current before calibration;
+- `current_calibration_factor`;
+- `current_calibration_version`.
+
+The schema addition is migration `006-current-calibration.sql`. Changing the current Equipment calibration never rewrites previous Timescale rows.

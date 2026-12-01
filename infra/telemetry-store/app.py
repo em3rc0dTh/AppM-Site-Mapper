@@ -86,6 +86,9 @@ def insert_samples(payload):
         state = text_value(reading.get("state"))
         voltage_v = number_value(reading.get("voltageV"))
         current_a = number_value(reading.get("currentA"))
+        raw_current_a = number_value(reading.get("rawCurrentA"))
+        current_calibration_factor = number_value(reading.get("currentCalibrationFactor"))
+        current_calibration_version = text_value(reading.get("currentCalibrationVersion"))
         power_w = number_value(reading.get("powerW"))
         energy_kwh = number_value(reading.get("energyKwh"))
 
@@ -117,6 +120,9 @@ def insert_samples(payload):
                 state,
                 voltage_v,
                 current_a,
+                raw_current_a,
+                current_calibration_factor,
+                current_calibration_version,
                 power_w,
                 energy_kwh,
             )
@@ -140,10 +146,13 @@ def insert_samples(payload):
       state,
       voltage_v,
       current_a,
+      raw_current_a,
+      current_calibration_factor,
+      current_calibration_version,
       power_w,
       energy_kwh
     ) VALUES (
-      %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+      %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
     )
     ON CONFLICT DO NOTHING
     """

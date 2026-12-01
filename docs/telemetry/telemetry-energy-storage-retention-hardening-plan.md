@@ -1394,40 +1394,515 @@ P3 is implementation-ready only if these scenarios have deterministic expected o
 14. Old charts must expose their actual resolution/tier rather than fabricate detail.
 15. P3 rollups do not replace P1 lifetime or P2 Current State.
 
-## 8. P4 — Historical query contract
+## 8. P4 — Historical Query Contract
 
-The UI/API requests time and metric semantics, not a physical table.
+**P4 status:** planned/frozen for implementation design. No code or schema change is authorized by this section alone.
 
-Required query capabilities:
+P4 introduces one historical query-routing contract above RAW/HOURLY/DAILY/MONTHLY. UI and application projections ask for historical semantics and time range; they do not choose physical Timescale tables.
 
-- 1 day;
-- 7 days;
-- 15 days;
-- 1 month;
-- 1 year;
-- explicit `from/to` historical range.
+### 8.1 Existing API compatibility
 
-Target fidelity selection:
+Current public/application surfaces include at least:
 
-| Requested range | Preferred response fidelity |
-| --- | --- |
-| 1 day | RAW when available; hourly fallback |
-| 7 days | hourly |
-| 15 days | hourly |
-| 1 month | hourly when practical; daily fallback |
-| 1 year | daily |
-| multi-year | daily/monthly adaptive |
+- `GET /api/telemetry/history`;
+- `GET /api/telemetry/composition-history`;
+- `GET /api/telemetry/snmp/feeds/history`;
+- `GET /api/telemetry/snmp/feeds/trends`;
+- telemetry-store `/history`, `/entity-history`, and `/snmp-feed-series`.
 
-A historical 1-day query from 2025 must still work after 2025 RAW deletion; it returns the permanent hourly representation.
+Current accepted windows are:
 
-The query router must:
+- `24h`;
+- `7d`;
+- `15d`;
+- `1M` (current contract means 30 days).
 
-- avoid gaps at tier boundaries;
-- avoid duplicate points;
-- declare returned resolution;
-- declare coverage/quality;
-- never convert missing observations to zero;
-- preserve the existing response contract where compatibility requires it.
+P4 does not require a flag-day API replacement.
+
+Existing routes remain compatibility facades while their backing implementation migrates to the canonical Historical Query Router.
+
+New capabilities are additive:
+
+- `1Y`;
+- explicit `from/to`;
+- explicit/auto resolution;
+- tier/resolution/coverage metadata;
+- P3 statistical and energy semantics.
+
+No existing field is silently redefined from AVG to TOTAL, lifetime to period consumption, or vice versa.
+
+### 8.2 Three independent concepts
+
+P4 freezes the distinction between:
+
+**Requested range**
+
+The time period requested by the caller.
+
+**Physical source tier**
+
+Where surviving evidence is read:
+
+- RAW;
+- HOURLY;
+- DAILY;
+- MONTHLY.
+
+**Response resolution**
+
+The bucket interval returned to the caller.
+
+These are independent.
+
+Example:
+
+```text
+requested range   = 7 days
+source tiers      = HOURLY + recent RAW
+response resolution = 1 hour
+```
+
+The recent RAW segment is aggregated to the same 1-hour response grid; the API does not emit a dense five-minute tail after a sparse hourly prefix unless a specialized diagnostic caller explicitly requests segmented resolution.
+
+### 8.3 Canonical internal request
+
+The canonical router accepts the logical equivalent of:
+
+```text
+scope/identity
+metrics
+from
+to
+resolution = AUTO | RAW | HOURLY | DAILY | MONTHLY
+aggregation contract
+historical topology mode
+```
+
+`from` is inclusive and `to` is exclusive:
+
+`[from, to)`
+
+All canonical request times are timezone-aware instants and normalized to UTC.
+
+Preset `window` is convenience syntax translated into `from/to` by the API boundary.
+
+### 8.4 Preset windows
+
+Compatibility aliases remain:
+
+| Window | Range semantic | Default target response |
+| --- | --- | --- |
+| `24h` | previous 24 hours | 5-minute when full RAW supports it; otherwise HOURLY |
+| `7d` | previous 7 days | HOURLY |
+| `15d` | previous 15 days | HOURLY |
+| `1M` | previous 30 days | HOURLY when within response budget; otherwise DAILY |
+| `1Y` | previous 365 days | DAILY |
+
+The `1M` legacy alias remains 30 days; it is not silently changed to "current calendar month".
+
+For arbitrary multi-year `from/to`, AUTO chooses the finest permanent resolution that fits the configured response-point budget.
+
+The current implementation already uses a 1000-row ceiling in several history queries. P4 preserves approximately this order of magnitude as the default response budget, but the exact configurable ceiling belongs to implementation/configuration rather than electrical semantics.
+
+### 8.5 Resolution selection
+
+AUTO resolution follows these rules in order:
+
+1. identify the entire requested range;
+2. determine the finest **verified surviving** historical representation available for every portion of that range;
+3. choose one common response resolution for the series;
+4. keep the result within the response-point budget;
+5. never choose a response resolution finer than surviving evidence;
+6. never fabricate intermediate points.
+
+Typical outcomes:
+
+```text
+24h entirely inside RAW
+-> 5m response
+
+24h crosses into RAW-retired history
+-> 1h response for the entire series
+
+7d
+-> 1h
+
+1Y
+-> 1d
+
+2 years
+-> 1d if within budget
+
+larger multi-year range
+-> monthly when daily would exceed budget
+```
+
+A caller may explicitly request a coarser available resolution.
+
+A caller requesting a finer resolution than surviving evidence receives an explicit "resolution unavailable/degraded" outcome; the server does not synthesize fake detail.
+
+### 8.6 Resolution is not source tier
+
+A 1-hour response point may be produced from:
+
+- one frozen HOURLY row;
+- a finalized HOURLY row;
+- an on-demand merge of RAW inside an OPEN hour.
+
+Likewise a 1-day response may come from:
+
+- DAILY;
+- a merge of HOURLY;
+- RAW only when required during migration/open periods.
+
+Therefore every response exposes both:
+
+- `resolution`;
+- `tiersUsed` / source-tier metadata.
+
+### 8.7 Tier authority by bucket lifecycle
+
+For a requested output bucket, source selection prefers the most canonical verified representation for that resolution:
+
+**HOURLY response**
+
+- FROZEN/FINALIZED HOURLY when available;
+- otherwise verified OPEN HOURLY or on-demand RAW aggregation;
+- never DAILY/MONTHLY expanded into fake hourly points.
+
+**DAILY response**
+
+- FROZEN/FINALIZED DAILY when available;
+- otherwise merge permanent HOURLY;
+- otherwise RAW aggregation only during migration/open-period fallback.
+
+**MONTHLY response**
+
+- FROZEN/FINALIZED MONTHLY when available;
+- otherwise merge DAILY/HOURLY;
+- never expand monthly into daily/hourly points.
+
+When RAW and a FROZEN rollup both exist for the same old period, the FROZEN rollup is the normal historical representation. RAW remains evidence until retention removes it; it is not a second set of points returned to the caller.
+
+### 8.8 Coverage map / watermarks
+
+The router must not discover availability by blindly scanning every tier.
+
+It requires explicit lifecycle/coverage metadata describing, per canonical dataset/provenance family:
+
+- RAW available ranges;
+- HOURLY finalized/frozen watermark/ranges;
+- DAILY finalized/frozen ranges;
+- MONTHLY finalized/frozen ranges;
+- known no-data/gap periods;
+- backfill/reconciliation status.
+
+P5 will populate these watermarks during migration.
+
+Storage Guardian updates lifecycle metadata when RAW is retired, but historical query results remain stable because the permanent tier was already frozen.
+
+### 8.9 Cross-tier query planning
+
+A request may span periods physically backed by different tiers.
+
+The router:
+
+1. partitions the requested range by verified source availability;
+2. selects one effective response resolution;
+3. reads each partition from the best legal source;
+4. normalizes all partitions to the same UTC bucket grid;
+5. merges them in time order;
+6. removes overlap deterministically;
+7. preserves explicit gaps;
+8. returns tier-segment metadata.
+
+Example:
+
+```text
+2026-11-24 ---------------------- 2026-12-01
+        frozen hourly        open/raw
+               \              /
+                \            /
+                 1h response
+```
+
+No seam may create:
+
+- a missing hour;
+- the same hour twice;
+- an energy double count;
+- a topology attribution change.
+
+### 8.10 Bucket identity and overlap
+
+Canonical bucket identity is:
+
+`resolution + UTC bucket_start + canonical/provenance identity`
+
+Bucket ranges are half-open:
+
+`[bucket_start, bucket_end)`
+
+At a tier seam, one canonical response bucket may have one authoritative result only.
+
+If two candidate sources overlap, lifecycle/tier authority selects one; values are never averaged merely because both exist.
+
+### 8.11 Arbitrary `from/to` and partial boundary buckets
+
+Arbitrary ranges may begin or end inside a permanent coarse bucket.
+
+Example:
+
+```text
+requested: 10:15 -> 12:45
+available: hourly only
+```
+
+After RAW deletion, Site Mapper cannot truthfully invent the 10:15-11:00 or 12:00-12:45 sub-hour distribution from a 1-hour aggregate.
+
+Therefore P4 freezes:
+
+- response points always declare their real `bucketStart` and `bucketEnd`;
+- overlapping coarse buckets may be returned for chart context;
+- full-bucket energy is never falsely labelled as exact energy for only the partial requested overlap;
+- response metadata declares whether the requested boundaries are exact at the available resolution;
+- exact range summaries exclude ambiguous partial coarse buckets unless finer surviving evidence can compute them exactly;
+- callers requiring exact boundary totals may request an exact mode/resolution and receive an explicit unavailable result when the required fidelity no longer exists.
+
+No uniform-within-hour or linear interpolation is used to invent historical consumption after RAW retirement.
+
+### 8.12 Canonical response metadata
+
+The historical query result must expose metadata equivalent to:
+
+```text
+requestedFrom
+requestedTo
+effectiveFrom
+effectiveTo
+requestedResolution
+effectiveResolution
+tiersUsed
+schemaVersion
+exactRange
+degradedResolution
+rawAvailable
+coverage
+gapCount
+partialBoundaryBuckets
+```
+
+Exact JSON naming is finalized during API implementation, but these semantics are mandatory.
+
+For multi-tier results, include segment metadata such as:
+
+```text
+[from, to, tier, lifecycle, resolution]
+```
+
+so diagnostics/UAT can prove which representation served each period.
+
+### 8.13 Canonical V/I/P point semantics
+
+P3 statistical state is exposed explicitly.
+
+For Voltage, Current and Power a canonical historical point can expose:
+
+- first;
+- last;
+- min;
+- max;
+- avg;
+- stddev;
+- valid count;
+- total/metric-present count;
+- quality distribution;
+- coverage metadata where meaningful.
+
+The simplified existing fields `voltageV`, `currentA`, and `powerW` may remain in compatibility responses as their currently documented representative/average values, but new canonical consumers must use fields whose aggregation semantics are explicit.
+
+No route may silently turn an existing AVG field into TOTAL.
+
+### 8.14 Canonical Energy point semantics
+
+Historical Energy has two distinct views:
+
+**Consumption / period view — default historical chart**
+
+- `energyDeltaKwh`;
+- coverage;
+- integrated interval count;
+- gap count;
+- quality.
+
+**Lifetime view — optional**
+
+- `lifetimeStartKwh`;
+- `lifetimeEndKwh`;
+- epoch/authority metadata.
+
+The default historical Energy chart is period consumption, because lifetime is monotonically increasing and obscures interval behavior.
+
+Compatibility field `energyKwh` must be migrated with explicit semantics; it cannot remain an ambiguous AVG of accumulated values.
+
+### 8.15 Aggregated scopes
+
+Historical query routing operates first on canonical identities and P3 rollups.
+
+Panel / Frame / Shelf / Chassis / QDF projections apply P0 semantics after retrieval:
+
+- Voltage: coherent/explicit representative rule;
+- Current TOTAL: sum unique compatible children;
+- Current AVG: separately labelled;
+- Power TOTAL: sum unique children;
+- Power AVG: separately labelled;
+- Energy: sum unique accepted child deltas/lifetimes according to requested view.
+
+The same canonical breaker cannot contribute twice because it appears in multiple visual structures.
+
+Historical parent membership comes from the rollup provenance segment, not current topology.
+
+### 8.16 QDF/SNMP certified contracts
+
+`/api/telemetry/snmp/feeds/trends` currently derives certified QDF totals from per-feed historical series.
+
+After P3/P4:
+
+- recent/open periods may continue to project from canonical feed history;
+- frozen old periods may use the P3 contract-specific certified QDF aggregate rollup;
+- the API shape and certified semantic labels remain stable;
+- the router never reconstructs an old certified total from insufficient coarse feed summaries when the original cross-feed eligibility evidence is no longer available.
+
+The query plan exposes whether a QDF point came from live-composed evidence or a frozen certified aggregate.
+
+### 8.17 Composition-history migration
+
+Current `composition-history` fetches each breaker history independently, buckets samples, selects the latest reading in each bucket, then reuses the LIVE hierarchy projection.
+
+P4 preserves that route during migration but changes its eventual source:
+
+```text
+old:
+telemetry_entity_samples -> latest raw sample per app bucket -> LIVE projection
+
+target:
+Historical Query Router -> canonical breaker rollups -> historical hierarchy projection
+```
+
+A "snapshot/last-value" composition view may still use P3 `last` values.
+
+A statistical history view must use P3 statistical fields instead of pretending one last sample represents the whole bucket.
+
+### 8.18 Error and degradation semantics
+
+The router distinguishes:
+
+- `NO_DATA` — no historical evidence exists for the requested identity/range;
+- `PARTIAL_COVERAGE` — some periods are known gaps;
+- `RESOLUTION_UNAVAILABLE` — caller asked for finer detail than survives;
+- `HISTORY_NOT_READY` — migration/backfill watermark has not certified the required period;
+- `HISTORY_STORE_UNAVAILABLE` — persistence/service fault;
+- `AMBIGUOUS_IDENTITY` — source/topology resolution cannot be proven;
+- `CONTRACT_EVIDENCE_UNAVAILABLE` — certified aggregate cannot be truthfully reconstructed.
+
+Partial coverage is not returned as a successful "all zeros" series.
+
+### 8.19 Point limits and pagination
+
+Historical queries must have bounded cost.
+
+The router enforces:
+
+- a configurable maximum point budget per series;
+- a maximum identities/scope size;
+- deterministic ordering;
+- pagination/cursoring or forced coarser resolution when a diagnostic request exceeds safe bounds.
+
+AUTO resolution should normally avoid pagination for chart use by choosing a suitable coarser bucket.
+
+Explicit high-fidelity diagnostic queries may paginate rather than silently decimate.
+
+### 8.20 No automatic COLD query in normal UI
+
+Normal history routing uses online tiers only:
+
+- RAW;
+- HOURLY;
+- DAILY;
+- MONTHLY.
+
+COLD archive is not silently rehydrated because a user zoomed into an old period.
+
+If exact sub-hour detail has been archived but removed from online RAW, normal UI reports the available online resolution. COLD retrieval is an explicit administrative/export/rehydration workflow.
+
+### 8.21 Cache semantics
+
+Frozen historical results are immutable by normal ingestion and may be cacheable with strong version/watermark keys.
+
+OPEN/recent history remains dynamic and must not be cached as if immutable.
+
+Existing `no-store` route behavior may remain initially; P4 only permits safe optimization later once frozen lifecycle/version metadata is part of the cache key.
+
+### 8.22 Compatibility migration order
+
+Historical API migration follows:
+
+1. implement router against existing RAW only;
+2. prove router reproduces current compatibility responses;
+3. add HOURLY read path;
+4. add DAILY/MONTHLY read paths;
+5. expose response metadata in additive form;
+6. enable `1Y` and `from/to`;
+7. switch old periods to frozen rollups in SHADOW comparison;
+8. compare old RAW-backed vs rollup-backed outputs;
+9. migrate composition and QDF certified projections;
+10. only after certification allow Storage Guardian to remove corresponding RAW.
+
+No endpoint is switched to a lower-fidelity source before its consumer can understand/report the effective resolution.
+
+### 8.23 P4 acceptance scenarios
+
+P4 is implementation-ready only if these scenarios have deterministic expected outcomes:
+
+1. **24h all RAW:** returns fine-grained response and declares RAW/fine resolution.
+2. **24h partly RAW-retired:** returns one consistent HOURLY response, not mixed 5m/1h density.
+3. **7d crossing RAW/HOURLY seam:** no missing or duplicate hour.
+4. **1M:** chooses hourly when allowed by point budget, otherwise daily and reports degradation.
+5. **1Y:** returns daily without requiring RAW.
+6. **Multi-year:** AUTO selects finest resolution within point budget.
+7. **Explicit too-fine request:** returns resolution-unavailable/degraded result; no fake points.
+8. **Custom aligned from/to:** exact range is true when evidence supports the boundaries.
+9. **Custom unaligned old hourly range:** partial boundaries are explicit; energy summary does not claim false precision.
+10. **Tier overlap:** frozen rollup wins according to lifecycle policy; bucket is returned once.
+11. **Known historical gap:** remains a gap, not zero.
+12. **Old RAW deleted:** same hourly/daily historical knowledge remains queryable.
+13. **Lifetime vs consumption:** Energy view semantics are explicit and not interchangeable.
+14. **Topology move:** query over the move attributes child data to the historical parent segments.
+15. **QDF E1 frozen period:** certified total remains available after feed RAW deletion.
+16. **Composition history:** canonical rollup source does not double-count a breaker.
+17. **COLD exists:** normal UI does not silently rehydrate it.
+18. **Migration period not certified:** router reports HISTORY_NOT_READY rather than returning misleading partial truth.
+19. **Compatibility window:** existing `24h/7d/15d/1M` caller remains functional.
+20. **Raw retirement event:** the same query before and after RAW deletion returns equivalent results at the permanent effective resolution.
+
+### 8.24 P4 frozen invariants
+
+1. UI/application callers never select physical historical tables.
+2. Requested range, source tier and response resolution are distinct concepts.
+3. One normal series uses one effective response resolution.
+4. The router never returns finer detail than surviving evidence.
+5. No points are fabricated by interpolation merely to smooth charts.
+6. Tier seams cannot create gaps, duplicates or energy double count.
+7. Bucket ranges are UTC half-open intervals.
+8. P3 frozen rollups are authoritative for retired historical periods.
+9. Energy consumption and lifetime are explicit separate views.
+10. Old historical queries expose actual tier/resolution/coverage metadata.
+11. Exact sub-bucket totals are not invented when only coarse history survives.
+12. Historical parent attribution uses historical provenance, not current topology.
+13. Certified QDF aggregates are used when coarse child summaries cannot reconstruct original eligibility.
+14. Compatibility APIs migrate behind the router; no flag-day endpoint replacement is required.
+15. COLD archive is never an implicit normal-query dependency.
+16. A query before and after eligible RAW retirement is semantically equivalent at the permanent supported resolution.
 
 ## 9. P5 — Backfill and migration
 

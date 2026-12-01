@@ -977,7 +977,7 @@
     "sourceTechnical": "Original source and timestamp",
     "lastReceivedLima": "Last received (Lima):",
     "rawTimestamp": "Original timestamp:",
-    "currentAdjusted": "Adjusted {percent}%",
+    "currentAdjusted": "Adjustment {percent}%",
     "measurementDetail": "Measurement detail",
     "originalCurrent": "Original current:",
     "appliedAdjustment": "Applied adjustment:",

@@ -181,13 +181,11 @@ function BreakerMetrics({
             )}
           </strong>
           <small>{item.unit}</small>
-          {showCurrentAdjustment &&
-          item.key === 'currentA' &&
-          reading?.currentCalibrationFactor !== undefined ? (
+          {showCurrentAdjustment && item.key === 'currentA' && reading?.currentA !== undefined ? (
             <small className="ec-current-adjustment">
               {t('currentAdjusted', {
-                percent: `${reading.currentCalibrationFactor >= 1 ? '+' : ''}${(
-                  (reading.currentCalibrationFactor - 1) *
+                percent: `${(reading.currentCalibrationFactor ?? 1) > 1 ? '+' : ''}${(
+                  ((reading.currentCalibrationFactor ?? 1) - 1) *
                   100
                 ).toFixed(2)}`,
               })}
@@ -347,6 +345,11 @@ export function EquipmentContractViews({
   const summary = projectCompositionTelemetry(root, equipmentById, readings);
   const type = root.equipmentType;
   const focusedBreakerReading = readings[root.id];
+  const measurementFactor = focusedBreakerReading?.currentCalibrationFactor ?? 1;
+  const displayedCurrentA = focusedBreakerReading?.currentA;
+  const originalCurrentA =
+    focusedBreakerReading?.rawCurrentA ??
+    (displayedCurrentA !== undefined ? displayedCurrentA / measurementFactor : undefined);
   const lastReceivedLima = formatEquipmentReadingTime(focusedBreakerReading?.receivedAt, locale);
   return (
     <div className="ec-contract" data-equipment-type={type}>
@@ -556,24 +559,21 @@ export function EquipmentContractViews({
           <p className="ec-breaker-source">
             {t('lastReceivedLima')} {lastReceivedLima ?? '—'}
           </p>
-          {focusedBreakerReading?.rawCurrentA !== undefined &&
-          focusedBreakerReading.currentA !== undefined &&
-          focusedBreakerReading.currentCalibrationFactor !== undefined ? (
+          {originalCurrentA !== undefined && displayedCurrentA !== undefined ? (
             <details className="ec-telemetry-source-details">
               <summary>{t('measurementDetail')}</summary>
               <p>
-                {t('originalCurrent')} {focusedBreakerReading.rawCurrentA.toFixed(2)} {t('ampUnit')}
+                {t('originalCurrent')} {originalCurrentA.toFixed(2)} {t('ampUnit')}
               </p>
               <p>
-                {t('appliedAdjustment')}{' '}
-                {focusedBreakerReading.currentCalibrationFactor >= 1 ? '+' : ''}
-                {((focusedBreakerReading.currentCalibrationFactor - 1) * 100).toFixed(2)}%
+                {t('appliedAdjustment')} {measurementFactor > 1 ? '+' : ''}
+                {((measurementFactor - 1) * 100).toFixed(2)}%
               </p>
               <p>
-                {t('equivalentFactor')} {focusedBreakerReading.currentCalibrationFactor.toFixed(4)}
+                {t('equivalentFactor')} {measurementFactor.toFixed(4)}
               </p>
               <p>
-                {t('displayedCurrent')} {focusedBreakerReading.currentA.toFixed(2)} {t('ampUnit')}
+                {t('displayedCurrent')} {displayedCurrentA.toFixed(2)} {t('ampUnit')}
               </p>
             </details>
           ) : null}

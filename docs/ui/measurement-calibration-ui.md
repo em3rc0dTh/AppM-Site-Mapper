@@ -20,15 +20,17 @@ No RAW, factor, version or edit columns are added.
 
 The existing Current card remains the primary reading.
 
-When a calibration is active it adds a small secondary label:
+Whenever a current reading exists, the Current card exposes its measurement adjustment state with a small secondary label:
 
 ```text
 I
 9.58 A
-Adjusted +6.38%
+Adjustment +6.38%
 ```
 
-A collapsed **Measurement detail** section exposes only the explanation needed to audit the displayed value:
+When no explicit calibration version exists, the operational state is still visible as `Adjustment 0.00%` with effective factor `1.0000`. This does not create a synthetic `CAL-NNN` version.
+
+A collapsed **Measurement detail** section is available whenever current telemetry exists and exposes only the explanation needed to audit the displayed value:
 
 ```text
 Original current   9.01 A

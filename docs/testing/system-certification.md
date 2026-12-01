@@ -63,3 +63,18 @@ CI certification does not prove:
 - execution of a customer-data migration.
 
 Those require environment-specific operational evidence and are not silently claimed.
+
+
+## CAL-01 additive assertions
+
+The integrated certification path additionally requires:
+
+- breaker calibration is versioned and has no more than one ACTIVE version;
+- MQTT RAW current remains unchanged as source evidence;
+- effective current is calculated once before BFDB power/energy derivation;
+- the Panel operational table does not grow calibration-management columns;
+- Circuit Breaker detail explains RAW → adjustment → displayed current;
+- Timescale serialization preserves RAW current, factor and calibration version;
+- Modbus receives the effective accepted measurement, not a second recalculation.
+
+These assertions certify software propagation. Physical field accuracy remains an operational/UAT evidence item.

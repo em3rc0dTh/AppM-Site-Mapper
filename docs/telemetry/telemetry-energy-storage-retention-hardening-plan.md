@@ -5259,25 +5259,585 @@ P9 is implementation-ready only if these scenarios have deterministic expected o
 15. RAW retirement cannot change current Metasys values.
 16. Any customer workbook/runtime datatype discrepancy must be resolved explicitly before release, never silently inside this hardening.
 
-## 14. P10 — Capacity model
 
-Before activation, calculate the required customer storage from:
+## 14. P10 — Capacity Model
 
-- number of circuits/signals;
-- measured ingest cadence;
-- RAW row size;
-- index/WAL overhead;
-- compression ratio measured on representative data;
-- hourly/daily/monthly size;
-- operating-system reserve;
-- Docker/log reserve;
-- Timescale/PostgreSQL maintenance reserve;
-- minimum guaranteed RAW window;
-- safety factor.
+**P10 status:** planned/frozen for implementation design. The mathematical model and measurement protocol are frozen; final numeric thresholds are intentionally NOT frozen until representative runtime measurements exist. No disk-size promise, HIGH/LOW/EMERGENCY threshold or RAW-retention guarantee may be invented from schema alone.
 
-Outputs must include customer-facing sizing examples, e.g. how much RAW guarantee is obtained with candidate SSD capacities.
+P10 converts P1-P9 into an auditable storage-sizing model.
 
-No HIGH/LOW thresholds are finalized before this exercise.
+### 14.1 Capacity questions
+
+For each deployment, P10 must answer quantitatively:
+
+- how many bytes/day each RAW dataset really grows;
+- how many bytes/day/year permanent P1/P2/P3 structures grow;
+- how much index, TOAST, WAL, temp and maintenance overhead exists;
+- how much filesystem headroom must remain untouchable;
+- how many RAW days can be guaranteed;
+- what absolute-free-byte and percentage thresholds P6 must use;
+- how long the installed disk supports the contractual permanent-history horizon;
+- when storage expansion or external history is required.
+
+The answer is based on measured deployment behavior plus an explicit safety factor.
+
+### 14.2 Finite disk versus permanent history
+
+A finite disk cannot retain a positive-growth dataset for literally infinite time.
+
+P3 permanent HOURLY/DAILY/MONTHLY means:
+
+- P6 never deletes those tiers;
+- they survive RAW retirement;
+- they remain online for the contracted Site Mapper history horizon.
+
+Every deployment therefore declares a PERMANENT_HISTORY_DESIGN_HORIZON_YEARS value.
+
+The horizon is a customer/system-lifecycle parameter; P10 does not invent it.
+
+If the actual contract requires truly unbounded retention, the architecture requires expandable storage, migration to a larger historical store, or another separately approved external/queryable tier. P10 does not silently add age-based deletion of P3 permanent history to make a finite disk appear infinite.
+
+### 14.3 Known current workload shape
+
+Current Site Mapper scope contains three QDF/BDFB units with 96 breaker circuits each:
+
+3 x 96 = 288 canonical breaker circuits.
+
+One telemetry_samples breaker row can carry V/I/P/E together. Therefore 1,152 logical V/I/P/E points do not imply 1,152 SQL rows per observation cycle.
+
+Capacity is modeled from actual persisted rows and bytes.
+
+The current reproducible LAB publisher behaves as follows:
+
+- 24 breaker circuits per source batch;
+- default batch interval: 5 seconds;
+- 96 circuits rotate across 4 batches;
+- one circuit is revisited about every 20 seconds.
+
+If three BDFB sources ran exactly that LAB pattern:
+
+3 sources x 24 breaker rows/batch x (86,400 / 5 batches/day)
+= 1,244,160 telemetry_samples breaker rows/day.
+
+Equivalent reference load:
+
+- 14.4 breaker rows/second;
+- 4,320 observations/circuit/day;
+- about 454,118,400 breaker rows/year.
+
+This is a LAB load/stress scenario, not a certified production cadence.
+
+The current SNMP compose default is 30-second polling, but actual field feed count and cadence must be measured/configuration-certified separately.
+
+### 14.4 P3 rollup row-count baseline
+
+Ignoring extra provenance splits, 288 breaker identities produce approximately:
+
+HOURLY:
+- 6,912 rows/day;
+- 2,522,880 rows/year.
+
+DAILY:
+- 288 rows/day;
+- 105,120 rows/year.
+
+MONTHLY:
+- 3,456 rows/year.
+
+Under the 20-second LAB circuit cadence, RAW-to-HOURLY row-count reduction is about 180x.
+
+This is a row-count reduction only. It is not a byte-compression claim because P3 rollup rows are wider and retain statistics, quality, energy and provenance.
+
+### 14.5 Capacity domains
+
+P10 accounts separately for the operational filesystem and COLD archive.
+
+Operational filesystem includes:
+
+- Timescale/PostgreSQL data;
+- RAW;
+- P3 permanent rollups;
+- P1/P2 state;
+- indexes and TOAST;
+- WAL;
+- temp/checkpoint/maintenance workspace;
+- Docker/runtime data sharing the same physical device;
+- Mongo/other co-resident services;
+- logs;
+- OS reserve.
+
+COLD includes:
+
+- P7 Parquet objects;
+- archive manifests/catalog;
+- replicated copies;
+- staging where applicable.
+
+COLD located on the same physical pressured disk is not counted as external reclaimed capacity.
+
+### 14.6 Measure bytes, not guessed row width
+
+P10 prohibits production sizing from an assumed bytes-per-row constant.
+
+For each persisted dataset, measure over a representative steady-state interval:
+
+- row-count delta;
+- heap/table byte delta;
+- index byte delta;
+- TOAST byte delta;
+- total relation byte delta;
+- compressed chunk byte delta where enabled;
+- filesystem used-byte delta;
+- WAL generated;
+- temp and maintenance peaks.
+
+Required derived measurements include:
+
+- rows_per_day;
+- relation_bytes_per_day;
+- index_bytes_per_day;
+- filesystem_bytes_per_day;
+- wal_bytes_per_day;
+- peak_wal_bytes_per_hour;
+- peak_temp_bytes.
+
+PostgreSQL/Timescale relation-size information is diagnostic/accounting data. Filesystem available bytes remain the survival authority.
+
+### 14.7 Measurement windows
+
+At least three measurement classes are required.
+
+Steady representative:
+- minimum 24 continuous hours;
+- normal source count/cadence;
+- normal query/UI traffic.
+
+Extended representative:
+- preferably 7 days;
+- captures daily variability, chunk behavior and maintenance.
+
+Burst/worst expected:
+- certified maximum source cadence/count;
+- reconnect/backlog bursts;
+- simultaneous polling/publication;
+- rollup/finalization activity;
+- representative history reads.
+
+Capacity certification uses the worse relevant measured rate plus safety factor, not the smallest observed result.
+
+### 14.8 Per-dataset growth model
+
+For dataset i:
+
+G_i = measured total persisted bytes growth / measurement duration.
+
+Total persisted growth includes indexes and TOAST attributable to that dataset.
+
+RAW growth:
+
+G_RAW = sum of G_i for RAW-retirable datasets.
+
+Permanent online growth:
+
+G_PERM = G_HOURLY + G_DAILY + G_MONTHLY + G_AUDIT + other permanent growth.
+
+P1/P2 state is mostly bounded by identity cardinality, but its physical size is still measured.
+
+industrial_observations is modeled separately because P6 currently cannot retire it.
+
+### 14.9 Physical write amplification
+
+The same accepted telemetry may produce several physical representations:
+
+- telemetry_samples;
+- telemetry_entity_samples;
+- industrial_observations where applicable;
+- P1 energy-state writes;
+- P2 Current State updates;
+- P3 rollups;
+- indexes;
+- WAL.
+
+P10 sizes physical persistence, not MQTT payload bytes.
+
+An incoming X-KB source message is never assumed to cost only X KB on disk.
+
+### 14.10 WAL and maintenance growth
+
+WAL is not permanent historical storage but it consumes survival headroom.
+
+Measure:
+
+- steady WAL generation;
+- peak WAL generation;
+- checkpoint behavior;
+- any replication/archive retention if introduced later;
+- rollup/backfill effects.
+
+Define G_WAL_PEAK as the measured peak WAL growth rate used for reserve calculations.
+
+P10 also measures peak temporary/maintenance workspace rather than assuming VACUUM, index work, compression or checkpoint operations are free.
+
+### 14.11 Permanent-history capacity
+
+For contractual horizon H_years:
+
+D_PERM(H) =
+current permanent baseline
++ permanent bytes/year x H_years
++ permanent-growth safety factor.
+
+If provenance/topology changes cause multiple segments in the same hour, the measured/forecast segmentation factor is included.
+
+A deployment fails capacity certification when permanent history plus protected datasets plus mandatory reserves cannot fit even with RAW retention set to zero.
+
+This prevents P6 from being blamed for a fundamentally undersized disk.
+
+### 14.12 Minimum RAW-window capacity
+
+Let:
+
+- G_RAW_CERT = certified RAW growth bytes/day after safety factor;
+- W_RAW = contractual minimum RAW days.
+
+Then:
+
+D_RAW_MIN = G_RAW_CERT x W_RAW.
+
+The normal RAW guarantee is feasible only when the filesystem can simultaneously hold:
+
+- D_RAW_MIN;
+- D_PERM(H);
+- all non-retirable/protected datasets;
+- all operational reserves.
+
+P6 emergency-window breach is for abnormal survival, not as a substitute for correct sizing.
+
+### 14.13 Operational reserves
+
+P10 sizes these categories explicitly:
+
+- R_OS_DOCKER — OS, container runtime, logs and co-resident services;
+- R_PG_MAINT — PostgreSQL/Timescale maintenance, checkpoint and temp workspace;
+- R_WAL — peak WAL burst/retention reserve;
+- R_INGEST — data arriving while Guardian detects, validates and reclaims;
+- R_GUARDIAN — retirement/verification work area;
+- R_ARCHIVE_STAGE — local archive staging when used;
+- R_MIGRATION — temporary migration/backfill headroom;
+- R_SAFETY — explicit uncertainty margin.
+
+Migration-only reserve may disappear from steady-state thresholds after migration closes, but every future upgrade must prove it has temporary headroom before starting.
+
+### 14.14 Guardian reaction reserve
+
+Define:
+
+- G_PEAK = worst certified total filesystem growth rate;
+- T_REACTION = worst time from threshold crossing through detection, validation, required archive work and first successful reclaim;
+- S_BURST = burst safety multiplier.
+
+Then:
+
+R_INGEST >= G_PEAK x T_REACTION x S_BURST.
+
+HIGH can therefore never be set so close to full disk that PostgreSQL can exhaust the filesystem while Guardian is still performing the mandatory safe checks from P6/P7/P8.
+
+### 14.15 Deriving absolute free-space thresholds
+
+Define minimum survival reserve:
+
+F_EMERGENCY_MIN =
+R_OS_DOCKER
++ R_PG_MAINT
++ R_WAL
++ critical R_INGEST
++ R_SAFETY.
+
+Define normal HIGH free-space requirement:
+
+F_HIGH_MIN =
+F_EMERGENCY_MIN
++ R_GUARDIAN
++ required R_ARCHIVE_STAGE
++ normal Guardian reaction reserve.
+
+Define desired post-reclaim free space:
+
+F_TARGET =
+F_HIGH_MIN
++ hysteresis/reclaim buffer.
+
+Required ordering:
+
+F_TARGET > F_HIGH_MIN > F_EMERGENCY_MIN.
+
+### 14.16 Deriving LOW/HIGH/EMERGENCY percentages
+
+For physical filesystem capacity D_FS:
+
+EMERGENCY_WATER_PERCENT =
+100 x (1 - F_EMERGENCY_MIN / D_FS).
+
+HIGH_WATER_PERCENT =
+100 x (1 - F_HIGH_MIN / D_FS).
+
+LOW_WATER_PERCENT =
+100 x (1 - F_TARGET / D_FS).
+
+This produces:
+
+LOW < HIGH < EMERGENCY.
+
+P6 still evaluates absolute free bytes at runtime, so a percentage can never permit the disk to fall below the required byte reserve.
+
+### 14.17 Chunk-size effect
+
+P8 chunk size influences reclaim responsiveness.
+
+P10 measures the reclaimable RAW chunk-size distribution:
+
+- minimum;
+- median;
+- p95;
+- maximum.
+
+The hysteresis target should be large enough that reclaiming one normal chunk does not immediately trigger another HIGH cycle.
+
+Future chunk intervals may be tuned when measured behavior proves current chunks are too large/small, but no universal chunk interval is frozen.
+
+### 14.18 Candidate disk sizing
+
+For a candidate physical capacity D:
+
+D_RAW_AVAILABLE =
+D
+- D_NONRETIRABLE_NOW
+- D_PERM(H)
+- F_TARGET.
+
+Then:
+
+RAW_GUARANTEED_DAYS =
+floor(D_RAW_AVAILABLE / G_RAW_CERT),
+
+when D_RAW_AVAILABLE is positive.
+
+The final capacity report evaluates customer-relevant capacities. Standard planning rows may include 500 GB-class, 1 TB-class and 2 TB-class disks, but P10 does not publish guaranteed days until G_RAW_CERT, reserves and the permanent horizon are actually measured/approved.
+
+### 14.19 GB versus GiB
+
+All calculations use bytes canonically.
+
+Reports distinguish:
+
+- decimal GB/TB when quoting vendor device capacity;
+- binary GiB/TiB where the OS/filesystem reports it.
+
+No promise silently treats 1 TB as 1 TiB.
+
+### 14.20 Nominal disk capacity is insufficient
+
+Knowing only that a server has a nominal disk capacity cannot certify retention.
+
+P10 also needs:
+
+- actual filesystem containing the Timescale volume;
+- filesystem total and available bytes;
+- Mongo/Docker/OS use on the same physical device;
+- current telemetry dataset size;
+- partition/LVM/filesystem layout when relevant;
+- current free space.
+
+Therefore no threshold is derived merely from a statement such as "the server has a 1 TB disk".
+
+### 14.21 Compression scenarios
+
+If Timescale compression is introduced:
+
+- measure uncompressed recent RAW;
+- measure compressed RAW;
+- measure compression/decompression operational overhead.
+
+Measured compression ratio:
+
+C_RAW = uncompressed bytes / compressed bytes.
+
+Only a measured and certified compression policy may influence RAW sizing.
+
+P10 does not assume any compression ratio from generic Timescale expectations.
+
+Permanent rollup compression is measured independently.
+
+### 14.22 COLD capacity
+
+P7 storage is a separate budget.
+
+For archive horizon H_archive:
+
+D_COLD =
+compressed archive growth
+x H_archive
+x replication factor
++ archive overhead.
+
+Parquet/ZSTD ratio is measured on representative exported cohorts.
+
+If COLD retention is indefinite, COLD also grows indefinitely and requires expandable capacity or a separate archive-retention contract.
+
+Moving RAW to COLD does not make total information growth disappear.
+
+### 14.23 Multi-site scaling
+
+First-order row planning may use:
+
+rows/day approximately =
+source_count
+x persisted_rows_per_source_batch
+x batches_per_day.
+
+But storage must be re-measured when any of these materially change:
+
+- source profile;
+- batch size;
+- cadence;
+- payload/schema shape;
+- index set;
+- calibration/provenance;
+- topology segmentation frequency;
+- PostgreSQL/Timescale version;
+- compression;
+- archive policy.
+
+### 14.24 Capacity drift
+
+Capacity is not a one-time spreadsheet.
+
+Operational metrics retain:
+
+- RAW bytes/day;
+- rollup bytes/day;
+- peak WAL;
+- filesystem growth;
+- current RAW horizon;
+- forecast to HIGH/EMERGENCY;
+- bytes reclaimed per chunk/cycle;
+- COLD bytes/day where used.
+
+Periodically compare modeled growth versus observed growth.
+
+If observed growth materially exceeds the approved profile, capacity status becomes DRIFTED and thresholds/storage planning are recalculated before the RAW guarantee is endangered.
+
+### 14.25 Capacity certification artifact
+
+Before P6 ACTIVE, produce a versioned capacity report containing at least:
+
+- deployment/storage-domain ID;
+- physical capacity bytes;
+- filesystem total/available;
+- co-resident services;
+- source/circuit counts;
+- measured cadence;
+- measurement dates/duration;
+- row/day and byte/day by RAW table;
+- index and TOAST growth;
+- WAL steady/peak;
+- rollup bytes/day/year;
+- compression ratio if enabled;
+- archive ratio if enabled;
+- permanent-history design horizon;
+- minimum RAW window;
+- every reserve value;
+- derived LOW/HIGH/EMERGENCY percentages and absolute-free-byte thresholds;
+- candidate disk sizing table;
+- guaranteed RAW days;
+- annual permanent growth forecast;
+- assumptions/safety factors;
+- approval/version.
+
+P6 consumes the approved capacity-profile version, not arbitrary destructive defaults.
+
+### 14.26 Preliminary LAB reference
+
+For load generation/UAT only:
+
+- sources: 3;
+- circuits/source: 96;
+- breaker rows/source batch: 24;
+- batch interval: 5 s;
+- circuit revisit interval: about 20 s;
+- RAW breaker rows: 1,244,160/day;
+- HOURLY breaker rows: 6,912/day plus provenance splits;
+- RAW-to-HOURLY row-count reduction: about 180x.
+
+No bytes/day or retention promise follows from the 180x figure until actual database/filesystem measurements exist.
+
+### 14.27 Threshold activation
+
+P6 destructive thresholds remain unapproved until a P10 capacity report is certified.
+
+Safe initial state:
+
+Guardian mode = OBSERVE.
+
+Lab/provisional thresholds may be used for controlled tests, but ACTIVE requires a deployment-specific approved profile.
+
+### 14.28 Storage upgrade trigger
+
+P10 identifies a capacity-upgrade trigger before EMERGENCY.
+
+Examples:
+
+- permanent-history projection no longer fits the design horizon plus reserves;
+- observed RAW growth reduces contractual RAW window;
+- HIGH events become too frequent;
+- archive staging cannot complete safely;
+- capacity forecast reaches the procurement/installation lead-time boundary.
+
+The exact operational lead time is customer/deployment policy.
+
+Expansion must begin while the system is healthy, not after EMERGENCY.
+
+### 14.29 P10 acceptance scenarios
+
+P10 is implementation-ready only if these scenarios have deterministic expected outcomes:
+
+1. Same point count at higher cadence produces proportionally greater row/day pressure.
+2. Four metrics stored in one breaker row are not incorrectly counted as four SQL rows.
+3. All duplicate physical persistence paths and indexes are counted.
+4. A 24-hour measurement produces reproducible row/byte deltas.
+5. A 7-day measurement captures chunk and maintenance variability.
+6. Burst certification uses worst expected growth, not steady minimum.
+7. WAL reserve prevents HIGH from starving PostgreSQL.
+8. Ingest during Guardian reaction fits reserved headroom.
+9. Candidate 500 GB / 1 TB / 2 TB profiles become calculable after measurements.
+10. Disk too small for permanent history fails certification even with zero RAW.
+11. Only measured compression ratios affect guarantees.
+12. Same-disk COLD is not counted as external reclaimed storage.
+13. Indefinite archive reports continuing COLD growth.
+14. Provenance split growth is reflected by measurements.
+15. Co-resident Mongo/OS/Docker consumption affects filesystem reserves.
+16. GB/GiB distinction does not overstate capacity.
+17. Growth drift triggers profile recalculation before contract breach.
+18. Derived thresholds always satisfy LOW < HIGH < EMERGENCY.
+19. Absolute free-space rules can override percentages.
+20. P6 ACTIVE is impossible without approved P10 profile.
+
+### 14.30 P10 frozen invariants
+
+1. No production storage guarantee is based on guessed bytes/row or arbitrary percentages.
+2. Filesystem available bytes remain the survival authority.
+3. Capacity includes every physical persistence representation, index and relevant WAL/workspace.
+4. LAB cadence is a repeatable load scenario, not field truth.
+5. Permanent history has an explicit contractual design horizon; finite storage cannot guarantee mathematically infinite positive-growth history.
+6. P6 never silently deletes permanent tiers to rescue an undersized capacity model.
+7. Minimum RAW capacity equals certified RAW growth times the contractual window.
+8. LOW/HIGH/EMERGENCY derive from absolute reserves and physical capacity.
+9. Peak ingest and Guardian reaction time are part of HIGH-water headroom.
+10. Compression ratios are measured, never assumed.
+11. COLD is planned separately from operational storage.
+12. Disk-size tables publish guaranteed RAW days only after real measurements.
+13. Capacity profile is versioned and continuously reconciled with observed growth.
+14. P6 ACTIVE requires an approved P10 capacity profile.
 
 ## 15. P11 — Acceptance gates
 

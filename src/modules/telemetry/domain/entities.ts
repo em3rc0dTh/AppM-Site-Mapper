@@ -24,6 +24,10 @@ export interface TelemetryMetricValue {
   /** Stable formula identifier for auditable derived metrics. */
   readonly formula?: string;
   readonly quality?: 'GOOD' | 'ESTIMATED' | 'PARTIAL';
+  /** Original source value before Site Mapper current calibration. */
+  readonly rawValue?: number;
+  readonly calibrationFactor?: number;
+  readonly calibrationVersion?: string;
 }
 
 export interface BreakerTelemetryMetrics {

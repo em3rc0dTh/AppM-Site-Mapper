@@ -317,11 +317,8 @@ export class TelemetryService {
           verified,
           physicalLocations,
           wireProfileResolution?.effective,
-        ).map((patch) =>
-          applyCurrentCalibrationToEquipmentSample(patch, byId.get(patch.targetId)),
-        );
-        const ownPatches =
-          await this.electricalDerivation.applyEquipmentSamples(calibratedPatches);
+        ).map((patch) => applyCurrentCalibrationToEquipmentSample(patch, byId.get(patch.targetId)));
+        const ownPatches = await this.electricalDerivation.applyEquipmentSamples(calibratedPatches);
         for (const own of ownPatches) {
           this.hub.publish(own);
           void this.captureHistory(own);

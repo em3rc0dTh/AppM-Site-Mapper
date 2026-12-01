@@ -85,7 +85,6 @@ Consulta desde la interfaz **LIVE**, luego cambia a **24H** y **7D**. El panel m
 
 [Siguiente: comprobar estado y resolver errores](verificacion.md) · [Contrato MQTT técnico](../telemetry/contract.md).
 
-
 ## Ajuste de corriente del breaker (CAL-01)
 
 Cuando un Circuit Breaker tiene una calibración activa, la interfaz sigue mostrando una sola corriente operacional. En la ficha del breaker aparece una indicación pequeña como **Ajustada +6.38%** y el bloque **Detalle de medición** permite revisar:

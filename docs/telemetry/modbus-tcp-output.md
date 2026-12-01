@@ -184,7 +184,6 @@ node scripts/operations/generate-metasys-register-map.mjs --check
 
 For production mappings, generate the CSV privately with the approved `MODBUS_SOURCE_UNITS_JSON` and `MODBUS_POINT_LAYOUT`. Metasys integration still requires explicit local configuration and read-only field acceptance. The optional `MODBUS_MISSING_POLICY=exception` is not enabled in the default Docker Compose profile because partially commissioned panel reads can otherwise fail as an entire FC04 block. Confirm the desired missing-data behavior with the Metasys integrator before enabling it.
 
-
 ## CAL-01 current semantics
 
 For a calibrated Circuit Breaker, the Modbus sidecar receives the same accepted effective current used by Site Mapper operational views and history.

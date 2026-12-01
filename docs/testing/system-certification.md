@@ -64,7 +64,6 @@ CI certification does not prove:
 
 Those require environment-specific operational evidence and are not silently claimed.
 
-
 ## CAL-01 additive assertions
 
 The integrated certification path additionally requires:

@@ -125,8 +125,7 @@ describe('CAL-01 telemetry runtime', () => {
     expect(power?.value).toBeCloseTo(88, 10);
 
     const panelRaw = service.latest(panel.value.id)?.reported['0_1_1'] as
-      | { I1?: string }
-      | undefined;
+      { I1?: string } | undefined;
     expect(panelRaw?.I1).toBe('8');
   });
 });

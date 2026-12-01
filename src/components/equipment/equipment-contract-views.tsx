@@ -570,8 +570,7 @@ export function EquipmentContractViews({
                 {((focusedBreakerReading.currentCalibrationFactor - 1) * 100).toFixed(2)}%
               </p>
               <p>
-                {t('equivalentFactor')}{' '}
-                {focusedBreakerReading.currentCalibrationFactor.toFixed(4)}
+                {t('equivalentFactor')} {focusedBreakerReading.currentCalibrationFactor.toFixed(4)}
               </p>
               <p>
                 {t('displayedCurrent')} {focusedBreakerReading.currentA.toFixed(2)} {t('ampUnit')}

@@ -60,7 +60,6 @@ PowerPath is a separate aggregate.
 
 Production rejects memory mode.
 
-
 ## CAL-01 calibration persistence
 
 A Circuit Breaker Equipment may contain optional `currentCalibration.versions[]` as canonical technical configuration. This is stored with the Equipment topology document so calibration changes use the same atomic Equipment persistence boundary.

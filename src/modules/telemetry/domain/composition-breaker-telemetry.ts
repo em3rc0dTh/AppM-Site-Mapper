@@ -65,7 +65,9 @@ function numericMetric(value: unknown, expectedUnit: string): number | undefined
   return Number.isFinite(number) ? number : undefined;
 }
 
-function currentCalibrationFields(raw: unknown): Pick<
+function currentCalibrationFields(
+  raw: unknown,
+): Pick<
   CompositionBreakerTelemetry,
   'rawCurrentA' | 'currentCalibrationFactor' | 'currentCalibrationVersion'
 > {

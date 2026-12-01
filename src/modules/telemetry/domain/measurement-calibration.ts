@@ -15,9 +15,8 @@ export function activeCurrentCalibration(
   equipment: EquipmentNode | undefined,
 ): ActiveCurrentCalibration | null {
   if (!equipment || equipment.equipmentType !== 'CIRCUIT_BREAKER') return null;
-  const active = equipment.currentCalibration?.versions.filter(
-    (version) => version.status === 'ACTIVE',
-  ) ?? [];
+  const active =
+    equipment.currentCalibration?.versions.filter((version) => version.status === 'ACTIVE') ?? [];
   if (active.length !== 1) return null;
   const calibration = active[0]!;
   if (!Number.isFinite(calibration.factor) || calibration.factor <= 0) return null;

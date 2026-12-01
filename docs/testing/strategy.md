@@ -58,7 +58,6 @@ production deployment. Verify demo evidence separately using the
 
 Repository CI does not prove production MongoDB/MQTT connectivity, customer-data migration execution, physical hardware integration or production-scale load. Those require operational evidence.
 
-
 ## CAL-01 certification coverage
 
 Current calibration adds mandatory tests at each relevant layer:

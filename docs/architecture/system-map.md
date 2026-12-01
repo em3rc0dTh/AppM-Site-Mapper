@@ -114,7 +114,6 @@ Los flujos de negocio residen en servicios de aplicación y reglas de dominio. N
 - [Guía de incidente histórico](../operations/history-connectivity.md).
 - [Alcance y pendientes del MVP](../release/MVP-READINESS.md).
 
-
 ## 8. CAL-01 en el mapa del sistema
 
 La calibración de corriente vive entre la atribución inequívoca al breaker y la derivación eléctrica:

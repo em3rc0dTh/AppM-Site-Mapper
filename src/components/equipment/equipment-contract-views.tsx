@@ -562,7 +562,7 @@ export function EquipmentContractViews({
             <details className="ec-telemetry-source-details">
               <summary>{t('measurementDetail')}</summary>
               <p>
-                {t('originalCurrent')} {focusedBreakerReading.rawCurrentA.toFixed(2)} A
+                {t('originalCurrent')} {focusedBreakerReading.rawCurrentA.toFixed(2)} {t('ampUnit')}
               </p>
               <p>
                 {t('appliedAdjustment')}{' '}
@@ -574,7 +574,7 @@ export function EquipmentContractViews({
                 {focusedBreakerReading.currentCalibrationFactor.toFixed(4)}
               </p>
               <p>
-                {t('displayedCurrent')} {focusedBreakerReading.currentA.toFixed(2)} A
+                {t('displayedCurrent')} {focusedBreakerReading.currentA.toFixed(2)} {t('ampUnit')}
               </p>
             </details>
           ) : null}

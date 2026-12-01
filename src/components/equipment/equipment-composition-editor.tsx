@@ -7,6 +7,12 @@ import { PanelCommissioning } from '@/components/telemetry/panel-commissioning';
 import { useMemo, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { DeleteEntityControl } from '@/components/topology/delete-entity-control';
+import { useTelemetryStream } from '@/components/telemetry/use-bdfb-telemetry';
+import { compositionBreakerTelemetry } from '@/modules/telemetry/domain/composition-breaker-telemetry';
+import {
+  activeCurrentCalibration,
+  adjustmentPercent,
+} from '@/modules/telemetry/domain/measurement-calibration';
 
 import type {
   EquipmentChildMode,
@@ -87,6 +93,40 @@ export function EquipmentCompositionEditor({
   const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const activeCalibration = activeCurrentCalibration(equipment);
+  const [currentAdjustment, setCurrentAdjustment] = useState(
+    adjustmentPercent(activeCalibration?.factor ?? 1).toFixed(2),
+  );
+  const { samples: calibrationSamples, now: calibrationNow } = useTelemetryStream(
+    canReadTelemetry && equipment.equipmentType === 'CIRCUIT_BREAKER',
+  );
+  const calibrationReading = useMemo(
+    () =>
+      equipment.equipmentType === 'CIRCUIT_BREAKER' && canReadTelemetry
+        ? compositionBreakerTelemetry(
+            equipment.id,
+            equipment.deviceId,
+            calibrationSamples,
+            breakerTelemetryBindings,
+            calibrationNow,
+          )
+        : undefined,
+    [
+      equipment.equipmentType,
+      equipment.id,
+      equipment.deviceId,
+      canReadTelemetry,
+      calibrationSamples,
+      breakerTelemetryBindings,
+      calibrationNow,
+    ],
+  );
+  const rawCurrentA = calibrationReading?.rawCurrentA ?? calibrationReading?.currentA;
+  const adjustmentValue = Number(currentAdjustment);
+  const previewCurrentA =
+    rawCurrentA !== undefined && Number.isFinite(adjustmentValue)
+      ? rawCurrentA * (1 + adjustmentValue / 100)
+      : undefined;
 
   const allowed = equipment.template?.allowedChildTypes ?? [];
   const permissibleChildTypes = allowedChildEquipmentTypes(allowed);
@@ -215,6 +255,8 @@ export function EquipmentCompositionEditor({
           aliases: aliasesFromForm(form.get('aliases')),
           manufacturer: String(form.get('manufacturer') ?? '') || null,
           model: String(form.get('model') ?? '') || null,
+          currentAdjustmentPercent:
+            equipment.equipmentType === 'CIRCUIT_BREAKER' ? Number(currentAdjustment) : undefined,
         }),
       });
       await response.json();
@@ -429,6 +471,11 @@ export function EquipmentCompositionEditor({
                       setLayoutDirection(equipment.presentation?.direction ?? 'ROW');
                       setMaxPerLine(equipment.presentation?.maxPerLine?.toString() ?? 'auto');
                       setChildrenVisibility(equipment.presentation?.childrenVisibility ?? 'AUTO');
+                      setCurrentAdjustment(
+                        adjustmentPercent(activeCurrentCalibration(equipment)?.factor ?? 1).toFixed(
+                          2,
+                        ),
+                      );
                       setConfigurationOpen((value) => !value);
                     }}
                   >
@@ -491,6 +538,41 @@ export function EquipmentCompositionEditor({
             {t('mk1_model')}{' '}
             <input name="model" maxLength={120} defaultValue={equipment.model ?? ''} />
           </label>
+          {equipment.equipmentType === 'CIRCUIT_BREAKER' ? (
+            <fieldset>
+              <legend>{t('currentCalibration')}</legend>
+              <label>
+                {t('currentAdjustment')}
+                <input
+                  name="currentAdjustmentPercent"
+                  type="number"
+                  min="-99"
+                  max="100"
+                  step="0.01"
+                  value={currentAdjustment}
+                  onChange={(event) => setCurrentAdjustment(event.target.value)}
+                  required
+                />
+              </label>
+              <small>
+                {t('equivalentFactor', {
+                  factor: Number.isFinite(adjustmentValue)
+                    ? (1 + adjustmentValue / 100).toFixed(4)
+                    : '—',
+                })}
+              </small>
+              {rawCurrentA !== undefined && previewCurrentA !== undefined ? (
+                <small>
+                  {t('currentPreview', {
+                    raw: rawCurrentA.toFixed(2),
+                    result: previewCurrentA.toFixed(2),
+                  })}
+                </small>
+              ) : (
+                <small>{t('currentPreviewUnavailable')}</small>
+              )}
+            </fieldset>
+          ) : null}
           <label>
             {t('childMode')}
             <select

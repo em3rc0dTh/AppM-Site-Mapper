@@ -3305,29 +3305,677 @@ P6 is implementation-ready only if these scenarios have deterministic expected o
 19. A failed post-retirement validation stops further destructive work.
 20. Guardian ACTIVE is impossible before P1-P5/P7/P10/P11 gates are satisfied for the affected ranges.
 
-## 11. P7 — Cold archive
+## 11. P7 — Cold Archive
 
-Optional COLD archive stores full-fidelity old RAW outside normal Timescale queries.
+**P7 status:** planned/frozen for implementation design. No archive backend, export job, credential, dependency or destructive action is authorized by this section alone.
 
-Preferred archive format: columnar compressed format such as Parquet.
+P7 defines an optional full-fidelity COLD evidence layer for RAW telemetry that is retired from online Timescale storage.
 
-Each archive requires a manifest containing at least:
+COLD is **not** required for normal Site Mapper operation, Current State, Energy Lifetime or historical charts. P1-P4 already preserve those contracts online. COLD exists to retain old high-resolution evidence beyond the online RAW horizon when the deployment/customer policy requires it.
 
+### 11.1 Archive policy classes
+
+Each RAW-retirable dataset receives one explicit archive policy:
+
+- `NONE` — permanent P3 rollups are sufficient; RAW may retire after all other P6 gates pass;
+- `OPTIONAL` — archive is desirable, but inability to create it does not block RAW retirement;
+- `REQUIRED` — RAW cannot retire until a verified COLD archive exists.
+
+The archive policy is deployment/dataset configuration, never inferred dynamically from disk pressure.
+
+A period cannot silently switch from `REQUIRED` to `OPTIONAL/NONE` because the operational disk is full.
+
+### 11.2 Architectural boundary
+
+Cold archive is implemented as a dedicated export/catalog capability, logically separate from:
+
+- normal telemetry ingestion;
+- P4 normal historical queries;
+- Modbus/Metasys;
+- the Storage Guardian decision loop.
+
+Target repository boundary:
+
+`infra/telemetry-archive/`
+
+Conceptual flow:
+
+```text
+eligible frozen RAW cohort
+        |
+        v
+Telemetry Archive Exporter
+        |
+        +-> deterministic extract
+        +-> Parquet/ZSTD files
+        +-> manifest/checksums
+        +-> external archive backend
+        +-> read-back verification
+        |
+        v
+Archive Catalog = VERIFIED
+        |
+        v
+P6 may retire RAW when all other gates pass
+```
+
+P6 may request/check archive status, but the archive component owns creation and verification.
+
+### 11.3 Preferred archive format
+
+The preferred canonical archive format is:
+
+`Apache Parquet + ZSTD compression`
+
+Reasons for the contract choice:
+
+- structured typed columns;
+- good compression for repetitive telemetry;
+- column pruning for later forensic/export work;
+- broad ecosystem support;
+- portable outside Site Mapper/PostgreSQL;
+- suitable for immutable time-partitioned objects.
+
+The implementation may package multiple Parquet files under one archive cohort manifest.
+
+The archive contract must not depend on proprietary database backup format as its only representation.
+
+### 11.4 Full-fidelity meaning
+
+"Full fidelity" means preserving the complete retained RAW semantics required to reconstruct/export the archived source dataset, not merely V/I/P/E chart values.
+
+For `telemetry_samples`, archive at least:
+
+- all identity columns;
+- observed/received timestamps;
+- message ID;
+- state;
+- V/I/P/E fields;
+- raw current/calibration factor/calibration version;
+- any columns added by the schema version being archived.
+
+For `telemetry_entity_samples`, archive at least:
+
+- target ID/type;
+- source identity;
+- binding ID;
+- received timestamp;
+- complete `sample` JSON semantic content.
+
+For JSON/JSONB content, the archive preserves the complete semantic object. It does not need to reproduce PostgreSQL internal binary JSONB bytes or original MQTT wire byte ordering unless a separate raw-envelope contract explicitly requires that evidence.
+
+Archive schema evolves versionedly; unknown/new source columns cannot be silently discarded.
+
+### 11.5 Archive unit / cohort
+
+The logical archive unit is a **retention cohort**, aligned to a fully eligible RAW time range and dataset.
+
+A cohort records:
+
+- dataset;
+- exact UTC `[from,to)` range;
+- underlying Timescale chunk IDs/ranges;
+- source schema version;
+- migration/P5 watermark;
+- P3 frozen-rollup references;
+- archive policy;
+- one or more archive objects.
+
+Prefer aligning archive cohorts with physical retirement chunks so the evidence being verified maps exactly to what P6 will later retire.
+
+A single archive object must never mix eligible and protected RAW ranges in a way that makes later verification ambiguous.
+
+### 11.6 Archive backend abstraction
+
+The archive writer targets a provider-neutral backend contract.
+
+Supported target classes may include:
+
+- dedicated external/local filesystem mounted on a different physical storage device;
+- NAS/NFS or equivalent network filesystem;
+- S3-compatible object storage;
+- customer-managed object/archive storage through an adapter.
+
+Site Mapper must not hard-code one cloud vendor into telemetry semantics.
+
+The backend contract requires:
+
+- create/write object;
+- read object/range;
+- stat/metadata;
+- list by archive identity/prefix;
+- immutable/finalized object semantics;
+- delete only through explicit archive-retention administration, never P6 RAW cleanup.
+
+### 11.7 Physical separation rule
+
+For `REQUIRED` archive policy, the final verified archive MUST reside outside the pressured operational storage domain.
+
+Preferred hierarchy:
+
+1. independent object storage / remote archive;
+2. NAS/external storage;
+3. separate physical disk/filesystem with independently monitored capacity.
+
+The same physical SSD/filesystem that contains `site_mapper_timescale_data` is **not** an acceptable final REQUIRED archive target.
+
+A temporary staging file may exist locally only when P6 capacity checks prove sufficient working headroom.
+
+Creating COLD forever on the same disk would convert:
+
+`RAW pressure -> archive pressure`
+
+and therefore does not solve the finite-storage problem.
+
+### 11.8 Archive object naming / identity
+
+Archive paths/keys are deterministic and collision-resistant.
+
+Logical layout equivalent to:
+
+```text
+site-mapper/
+  telemetry/
+    archive-version=<version>/
+      dataset=<dataset>/
+        year=<YYYY>/
+          month=<MM>/
+            cohort=<archive_id>/
+              part-00000.parquet
+              part-00001.parquet
+              manifest.json
+```
+
+Exact directory syntax is implementation-specific, but object identity must not depend on mutable human labels.
+
+Stable archive identifiers and UTC ranges are mandatory.
+
+### 11.9 Manifest contract
+
+Every archive cohort has a manifest containing at least:
+
+- archive ID;
+- archive contract/version;
 - source dataset;
-- time range;
-- schema version;
+- source schema/version;
+- UTC from/to;
+- source Timescale chunk identifiers/ranges;
+- P5 migration run/watermark reference;
+- P3 frozen-rollup references;
 - row count;
-- file size;
-- checksum;
-- creation time;
-- rollup watermark;
-- verification status.
+- per-file row count;
+- uncompressed logical byte estimate where available;
+- physical compressed file size;
+- compression codec;
+- file/object path/key;
+- per-file SHA-256 checksum;
+- manifest SHA-256 checksum or equivalent integrity envelope;
+- created timestamp;
+- exporter version;
+- archive backend/target identity;
+- verification timestamp;
+- verification method/results;
+- archive lifecycle status;
+- optional encryption metadata that does not expose secrets.
 
-RAW becomes deletable only after the archive can be reopened/read and the checksum/manifest are committed.
+A manifest becomes immutable after the archive reaches VERIFIED/COMMITTED status. Corrections create a new revision/archive ID.
 
-Normal Site Mapper historical queries must not depend on COLD. Rehydration is an administrative capability, not the normal query path.
+### 11.10 Checksum authority
 
-Cold files retained forever on the same operational SSD would eventually reproduce the same capacity problem; external/client storage or an independent cold quota is required.
+The canonical archive-integrity checksum is computed over the final stored object bytes, using SHA-256 or a stronger explicitly versioned digest.
+
+Backend ETag alone is not sufficient as the cross-provider integrity contract because ETag semantics vary by backend/multipart implementation.
+
+For each file:
+
+```text
+write final bytes
+-> SHA-256
+-> store
+-> read back
+-> SHA-256 again
+-> compare
+```
+
+A mismatch means the archive is not VERIFIED.
+
+### 11.11 Atomic publish lifecycle
+
+Archive state progresses:
+
+```text
+PLANNED
+-> EXPORTING
+-> STAGED
+-> VERIFYING
+-> VERIFIED
+-> COMMITTED
+```
+
+Failure states include:
+
+- `FAILED_EXPORT`;
+- `FAILED_CHECKSUM`;
+- `FAILED_READBACK`;
+- `FAILED_ROWCOUNT`;
+- `FAILED_SCHEMA`;
+- `FAILED_BACKEND`.
+
+A partially written object is never considered an archive.
+
+Preferred publication sequence:
+
+1. create archive ID and immutable export plan;
+2. stream source cohort in deterministic order;
+3. write temporary/staging object(s);
+4. close/finalize Parquet metadata;
+5. calculate checksums/counts;
+6. upload/move to final immutable location;
+7. reopen final objects from the target backend;
+8. verify schema/count/checksum/content probes;
+9. publish final manifest;
+10. mark archive VERIFIED/COMMITTED.
+
+Only step 10 can satisfy a P6 `ARCHIVE_REQUIRED` gate.
+
+### 11.12 Deterministic extraction
+
+Archive export is deterministic for one frozen source cohort.
+
+Source rows are read with a stable ordering based on the strongest available canonical identity/time/event key.
+
+The export process records:
+
+- source transaction/snapshot boundary where required;
+- exact `[from,to)`;
+- row count;
+- source chunk set;
+- schema version.
+
+The source cohort must already be P5/P3 FROZEN before REQUIRED archive finalization so normal ingestion cannot mutate the period being archived.
+
+A repeated export of the same immutable cohort should produce semantically identical rows even if physical Parquet encoding/file boundaries differ.
+
+### 11.13 Streaming and bounded memory
+
+Archive creation must not load a whole historical chunk into application memory.
+
+Exporter requirements:
+
+- server-side/batched cursor or equivalent bounded extraction;
+- bounded Parquet row groups;
+- bounded memory;
+- bounded concurrency;
+- backpressure;
+- live-ingestion priority;
+- pause/resume capability.
+
+Archive export is subordinate to operational telemetry, like P5 backfill and P6 maintenance.
+
+### 11.14 Local staging capacity
+
+Before local staging begins, calculate:
+
+```text
+required_staging_bytes
++ PostgreSQL/OS safety reserve
+< available operational free bytes
+```
+
+If not provable:
+
+- stream directly to remote backend where supported; or
+- refuse the archive attempt with `BLOCKED_ARCHIVE_CAPACITY`.
+
+P7 never consumes the last free operational space attempting to make a copy.
+
+Temporary files are cleaned after success/failure using an auditable cleanup path, but cleanup never deletes a VERIFIED final object.
+
+### 11.15 Archive verification levels
+
+A REQUIRED archive must pass all mandatory verification levels:
+
+**L1 — Object integrity**
+
+- final objects exist;
+- expected sizes are present;
+- SHA-256 read-back matches.
+
+**L2 — Structural integrity**
+
+- Parquet footer/schema readable;
+- expected columns/types/version present;
+- all files can be opened.
+
+**L3 — Dataset integrity**
+
+- total row count matches frozen source cohort;
+- identity/time boundaries match manifest;
+- no object lies outside requested cohort;
+- no duplicate/missing partition according to export plan.
+
+**L4 — Content probes**
+
+Deterministic sample/probe rows are read from the archive and compared with the source cohort, including:
+
+- earliest row;
+- latest row;
+- selected deterministic identities/timestamps;
+- JSON content where applicable;
+- calibration/provenance fields.
+
+**L5 — Restore/read-path proof**
+
+Before enabling REQUIRED archive policy in production, UAT must prove that a verified archive can be read into an isolated restore/export workflow.
+
+A production archive need not perform a full restore before every RAW drop; L1-L4 are per-cohort gates after the restore mechanism itself has been certified by L5.
+
+### 11.16 Encryption and credentials
+
+Archive credentials and encryption keys are not stored in manifests, logs or Git.
+
+For remote/object storage:
+
+- credentials come from deployment secret management/environment;
+- least privilege is preferred;
+- archive writer receives write/read/stat permissions needed for its prefix;
+- normal UI does not receive archive credentials.
+
+For archive data at rest:
+
+- provider/filesystem encryption may satisfy the deployment requirement;
+- optional application-level encryption may be added by a versioned archive profile when customer/security requirements demand it.
+
+Encryption must not make checksum verification or recovery dependent on undocumented/manual secrets.
+
+### 11.17 Immutability and retention
+
+A VERIFIED archive is immutable from the perspective of normal Site Mapper runtime.
+
+P6 cannot delete COLD objects.
+
+COLD retention/deletion is a separate administrative policy with separate authorization/audit.
+
+If object-lock/WORM capability is available and required by customer policy, the backend adapter may use it, but Site Mapper's correctness does not assume every backend provides WORM.
+
+A replacement/re-export produces a new archive revision and supersession relation; it does not silently overwrite the old verified manifest/object.
+
+### 11.18 Archive catalog
+
+Site Mapper maintains a small permanent archive catalog outside COLD files themselves.
+
+Catalog fields include at least:
+
+- archive ID;
+- dataset;
+- range;
+- policy;
+- backend;
+- object/manifest locator;
+- checksum summary;
+- lifecycle status;
+- verification timestamp;
+- row count/bytes;
+- source chunk references;
+- superseded-by relation;
+- restore/rehydration status;
+- last verification result.
+
+P6 consults this catalog when determining whether `ARCHIVE_REQUIRED` is satisfied.
+
+The catalog is permanent operational metadata and never a RAW-retention candidate.
+
+### 11.19 Normal query isolation
+
+P4 normal historical queries never depend on COLD.
+
+Normal UI path remains:
+
+```text
+RAW / HOURLY / DAILY / MONTHLY
+```
+
+not:
+
+```text
+chart zoom
+-> fetch old Parquet
+-> rehydrate automatically
+```
+
+This keeps normal historical latency/predictability independent from archive backend availability.
+
+If COLD is offline but P3 permanent rollups remain online:
+
+- Current State works;
+- Lifetime works;
+- normal historical charts work;
+- only archive-specific forensic/export operations are unavailable.
+
+### 11.20 Archive retrieval modes
+
+P7 defines two explicit archive retrieval operations.
+
+**Export/read-only forensic mode**
+
+- stream selected archived rows to an authorized administrative export;
+- does not write them back into production Timescale;
+- preferred when the goal is inspection/evidence delivery.
+
+**Rehydration mode**
+
+- restores selected archive data into an isolated/recovery storage namespace;
+- never inserts blindly into active RAW hypertables;
+- never advances P1 lifetime;
+- never changes P2 Current State;
+- never causes Modbus/UI LIVE publication;
+- never makes old events appear newly ingested.
+
+Rehydration is administrative and explicit.
+
+### 11.21 Rehydration namespace
+
+Restored archive data must be clearly distinguishable from active production RAW.
+
+Preferred model:
+
+```text
+COLD archive
+-> isolated rehydration/import namespace
+-> validation
+-> optional forensic P4-compatible query adapter
+```
+
+It is prohibited to replay archived rows through normal ingest endpoints to "restore history".
+
+That would risk:
+
+- duplicate energy;
+- Current State rollback;
+- alarms;
+- Modbus side effects;
+- event-id conflicts.
+
+If a future feature exposes rehydrated data through P4, the router must explicitly label:
+
+`sourceTier = COLD_REHYDRATED`
+
+and keep it outside current/live semantics.
+
+### 11.22 Restore exactness
+
+A restore/export operation must preserve:
+
+- original observed/received timestamps;
+- original canonical identities;
+- historical topology IDs;
+- source identity;
+- message/event IDs;
+- calibration/provenance;
+- raw JSON semantic content;
+- archive/schema version.
+
+Restore timestamp is separate metadata and never replaces original observation timestamps.
+
+### 11.23 COLD availability is not semantic authority
+
+COLD is evidence storage, not the primary source for:
+
+- lifetime;
+- current state;
+- permanent rollups;
+- topology;
+- Modbus.
+
+If an archive conflicts with P3/P5-certified permanent state, Site Mapper does not silently choose the archive.
+
+The conflict becomes an explicit reconciliation/audit case.
+
+### 11.24 Multiple archive copies
+
+The core contract requires one VERIFIED copy when policy is `REQUIRED`.
+
+Deployments may require additional replication, such as:
+
+- primary object storage;
+- secondary offline/customer copy.
+
+Replication count is a deployment durability/SLA decision, not electrical semantics.
+
+P6 only treats `ARCHIVE_REQUIRED` as satisfied when the configured required-copy policy is met.
+
+### 11.25 Archive health verification
+
+Verified archives may be periodically rechecked without touching RAW.
+
+Periodic audit can perform:
+
+- object existence/stat;
+- checksum readback on full or scheduled subsets;
+- manifest/catalog consistency;
+- backend accessibility;
+- restore drill according to operational policy.
+
+A later archive-integrity failure does not retroactively alter P3 history or P1/P2 state, but it raises an archive durability alarm and may suspend further RAW retirement under REQUIRED policy until archive health is restored.
+
+### 11.26 Failure behavior
+
+Archive failures fail closed for REQUIRED policy.
+
+Examples:
+
+**backend unavailable**
+
+`archive FAILED/BLOCKED -> RAW retained`
+
+**checksum mismatch**
+
+`FAILED_CHECKSUM -> RAW retained`
+
+**row-count mismatch**
+
+`FAILED_ROWCOUNT -> RAW retained`
+
+**local staging insufficient**
+
+`BLOCKED_ARCHIVE_CAPACITY -> RAW retained`
+
+**archive succeeds but catalog commit fails**
+
+archive object may exist, but P6 still treats policy as unsatisfied until the archive/catalog is reconciled to VERIFIED/COMMITTED.
+
+No "file probably exists" heuristic authorizes deletion.
+
+### 11.27 Archive deletion policy
+
+Deleting COLD is outside Storage Guardian's RAW-reclamation loop.
+
+If archive retention is ever finite, it requires its own contract including:
+
+- archive minimum retention;
+- authorization;
+- legal/customer hold;
+- replicated-copy requirements;
+- audit;
+- deletion verification.
+
+Until such a contract exists, VERIFIED COLD is treated as administratively retained.
+
+### 11.28 Capacity accounting
+
+P10 capacity planning must treat archive storage separately from operational RAW storage.
+
+For each deployment calculate:
+
+- expected RAW export rate;
+- archive compression ratio measured from representative telemetry;
+- annual COLD growth;
+- archive retention horizon;
+- replication factor;
+- backend overhead/cost;
+- staging requirement.
+
+If COLD is indefinite, archive capacity is also indefinite/growing and must have its own lifecycle/cost plan.
+
+Moving RAW to COLD does not make storage growth mathematically disappear.
+
+### 11.29 Existing-repo impact
+
+There is currently no archive/Parquet/object-storage implementation in `main`.
+
+The current telemetry-store dependency set contains only `psycopg[binary]`.
+
+Therefore BUILD will require an explicit new archive dependency/runtime boundary rather than silently adding heavy archive libraries to the hot telemetry-store process.
+
+Preferred deployment shape is a separate archive/maintenance image or process sharing database access but not ingest request handling.
+
+This keeps Parquet/object-storage dependencies and archive CPU/IO isolated from LIVE telemetry.
+
+### 11.30 P7 acceptance scenarios
+
+P7 is implementation-ready only if these scenarios have deterministic expected outcomes:
+
+1. **Policy NONE:** eligible RAW can retire without COLD after all non-archive gates pass.
+2. **Policy OPTIONAL + backend unavailable:** archive fails; retirement may continue only if policy truly remains OPTIONAL and all semantic gates pass.
+3. **Policy REQUIRED + backend unavailable:** RAW remains.
+4. **Required archive on same physical operational disk:** not accepted as final verified target.
+5. **Remote/direct streaming:** archive completes without unsafe local staging.
+6. **Multi-file cohort:** manifest row counts equal sum of files and source cohort.
+7. **SHA mismatch:** archive fails verification and RAW remains.
+8. **Unreadable Parquet footer/schema:** archive fails.
+9. **JSON telemetry_entity_samples:** complete semantic JSON survives export/readback.
+10. **Calibration/provenance fields:** survive archive/restore.
+11. **Archive exporter restart:** resumes/restarts idempotently without publishing two committed archives for the same plan unnoticed.
+12. **Source cohort frozen:** repeated export yields semantically identical evidence.
+13. **Catalog commit failure after object upload:** P6 still blocks deletion until reconciled.
+14. **RAW dropped after VERIFIED archive:** normal P4 history remains on P3 rollups; COLD is not queried.
+15. **Archive backend later offline:** Current/Lifetime/normal history remain operational.
+16. **Forensic export:** archived data can be read without production rehydration.
+17. **Rehydration:** old rows do not advance P1, alter P2, emit Modbus, or appear as live telemetry.
+18. **Restore timestamps:** original timestamps preserved.
+19. **Archive conflict with certified rollup:** explicit reconciliation required; no silent authority switch.
+20. **Periodic integrity failure:** alarm raised and further REQUIRED-policy retirement can be suspended.
+21. **COLD deletion request:** cannot be performed by P6 RAW Guardian.
+22. **Staging disk low:** archive refuses rather than exhausting operational storage.
+
+### 11.31 P7 frozen invariants
+
+1. COLD is optional by core architecture; per-dataset policy explicitly chooses NONE/OPTIONAL/REQUIRED.
+2. REQUIRED COLD must be VERIFIED before corresponding RAW can retire.
+3. Parquet + ZSTD is the preferred portable canonical archive format.
+4. Required final archive must be outside the pressured operational storage domain.
+5. Same-disk COLD is not a valid permanent solution to RAW pressure.
+6. Every archive cohort has immutable manifest, schema/version, counts and SHA-256 checksums.
+7. Verification includes actual readback from the final archive target.
+8. Backend ETag alone is not the canonical integrity proof.
+9. Archive export is deterministic, bounded and subordinate to live ingestion.
+10. P6 never treats a partial/staged/unverified file as an archive.
+11. Normal P4 historical queries never depend on COLD availability.
+12. COLD rehydration is explicit, isolated and cannot mutate Current/Lifetime/LIVE/Modbus.
+13. Archived rows preserve original timestamps, identity and provenance.
+14. Archive catalog is permanent operational metadata.
+15. COLD deletion/retention is a separate administrative contract, never the P6 RAW cleanup loop.
+16. Archive capacity/cost must be planned separately; COLD does not eliminate long-term storage growth.
 
 ## 12. P8 — Timescale lifecycle safety
 

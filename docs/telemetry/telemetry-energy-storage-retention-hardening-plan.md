@@ -2547,50 +2547,763 @@ P5 is implementation-ready only if these scenarios have deterministic expected o
 
 ## 10. P6 — Storage Guardian
 
-### 10.1 Trigger model
+**P6 status:** planned/frozen for implementation design. No code, retention policy or destructive action is authorized by this section alone.
 
-The primary trigger is storage pressure, not record age.
+P6 defines the runtime controller that prevents finite storage from exhausting the Site Mapper host while preserving all P0-P5 semantic guarantees.
 
-Configuration concepts:
+The Guardian is a **capacity-pressure controller**, not a calendar-age retention job.
 
-- HIGH_WATER_PERCENT;
-- LOW_WATER_PERCENT;
-- EMERGENCY_WATER_PERCENT;
-- MIN_RAW_RETENTION_WINDOW;
-- archive enabled/disabled;
-- Guardian mode: `observe` / `dry-run` / `active`.
+### 10.1 Architectural boundary
 
-Exact percentage and minimum RAW window are capacity-planning outputs, not hard-coded in this plan.
+Storage Guardian is a logically separate runtime component with destructive privileges isolated from normal telemetry ingestion/query code.
 
-### 10.2 High/low-water behavior
+Target repository placement:
 
-When disk usage reaches HIGH WATER:
+`infra/storage-guardian/`
 
-1. find the oldest eligible RAW chunk;
-2. finalize its rollups;
-3. validate rollups;
-4. satisfy archive policy;
-5. freeze the historical period;
-6. drop the RAW chunk;
-7. verify storage usage;
-8. repeat until LOW WATER is reached.
+Target deployment shape:
 
-This avoids threshold thrashing.
+```text
+TimescaleDB
+   ^
+   | metadata / approved chunk retirement
+   |
+Storage Guardian
+   |
+   +-> filesystem capacity probe
+   +-> rollup / lifecycle metadata
+   +-> P5 migration watermarks
+   +-> P7 archive verification
+   +-> audit / alarms
+```
 
-### 10.3 Minimum RAW guarantee
+The exact implementation language is not frozen by P6.
 
-Normal compaction cannot remove RAW inside the contracted minimum RAW window.
+The destructive control loop must not run inside request handling, UI code, Modbus code or the normal telemetry ingest hot path.
 
-The SSD must be sized so expected workload does not reach HIGH WATER inside that window.
+Only one Guardian instance may act destructively for one storage domain at a time. Implementation must use a durable single-leader/lock mechanism before any ACTIVE operation.
 
-If unexpected growth reaches EMERGENCY WATER while no chunk is normally eligible:
+### 10.2 Storage domain
 
-- raise a critical capacity alarm;
-- preserve CURRENT/LIFETIME/ROLLUPS;
-- execute the explicitly approved emergency survival policy;
-- audit any violation of the normal RAW guarantee.
+The current telemetry deployment uses Docker named volumes, including:
 
-The production policy must choose explicitly between "preserve minimum RAW at all costs" and "preserve ingestion/system survival first". The recommended operational default for Site Mapper is survival-first only at the emergency threshold, with critical audit/alarm.
+- `site_mapper_timescale_data`;
+- `site_mapper_mongo_data`;
+- `site_mapper_modbus_registry_data`.
+
+The Guardian's pressure authority is the **physical filesystem/device backing the Timescale data volume**, not PostgreSQL table-size estimates alone.
+
+Why:
+
+- PostgreSQL/WAL/temp files consume disk;
+- Mongo and Docker may share the same host filesystem;
+- container logs and OS files may consume the same physical device;
+- table compression does not equal free filesystem space;
+- database-size queries do not prove the host still has safe working headroom.
+
+The Guardian therefore requires an authoritative filesystem-capacity probe for the Timescale storage domain.
+
+A deployment may expose the Timescale volume read-only to the Guardian solely for filesystem statistics, or provide an equivalent host storage probe. The Guardian must never write directly into PostgreSQL data files.
+
+### 10.3 Pressure inputs
+
+Every control cycle records at least:
+
+- filesystem total bytes;
+- filesystem used bytes;
+- filesystem free/available bytes;
+- used percent;
+- PostgreSQL/Timescale estimated database bytes;
+- WAL/temporary growth indicators where available;
+- eligible RAW bytes;
+- blocked/non-eligible RAW bytes;
+- oldest eligible RAW timestamp;
+- newest RAW timestamp;
+- current guaranteed RAW horizon;
+- recent ingestion growth rate;
+- last retirement action;
+- current Guardian mode/state.
+
+Filesystem free bytes are authoritative for survival decisions.
+
+Database/table sizes are planning/diagnostic inputs, not the sole trigger.
+
+### 10.4 Threshold model
+
+Guardian uses both **percentage watermarks** and **absolute free-space reserves**.
+
+Logical configuration:
+
+- `LOW_WATER_PERCENT`;
+- `HIGH_WATER_PERCENT`;
+- `EMERGENCY_WATER_PERCENT`;
+- `TARGET_FREE_BYTES`;
+- `MIN_FREE_BYTES`;
+- `EMERGENCY_MIN_FREE_BYTES`;
+- `MIN_RAW_RETENTION_WINDOW`;
+- `MAX_CHUNKS_PER_CYCLE`;
+- `MAX_RECLAIM_BYTES_PER_CYCLE`;
+- `CHECK_INTERVAL`;
+- archive policy;
+- emergency RAW-window policy.
+
+Required ordering:
+
+```text
+LOW_WATER_PERCENT
+<
+HIGH_WATER_PERCENT
+<
+EMERGENCY_WATER_PERCENT
+```
+
+and:
+
+```text
+TARGET_FREE_BYTES
+>
+MIN_FREE_BYTES
+>
+EMERGENCY_MIN_FREE_BYTES
+```
+
+Exact values are NOT frozen in P6. They are outputs of P10 capacity modeling and field workload measurement.
+
+### 10.5 Effective pressure state
+
+Guardian evaluates both percent-used and absolute free-space constraints.
+
+Conceptual states:
+
+```text
+NORMAL
+HIGH
+EMERGENCY
+BLOCKED
+PAUSED
+```
+
+**NORMAL**
+
+- used percent below HIGH;
+- free bytes above MIN;
+- no retirement required.
+
+**HIGH**
+
+Triggered when either:
+
+- used percent >= HIGH WATER; or
+- free bytes <= MIN FREE.
+
+Guardian may retire normally eligible RAW.
+
+**EMERGENCY**
+
+Triggered when either:
+
+- used percent >= EMERGENCY WATER; or
+- free bytes <= EMERGENCY MIN FREE.
+
+Emergency behavior may accelerate retirement and, if explicitly approved, may breach the normal minimum RAW window.
+
+It may NOT breach semantic safety gates.
+
+**BLOCKED**
+
+Storage pressure exists, but no safely eligible RAW can be retired.
+
+This is a critical operational condition, not permission to delete blindly.
+
+**PAUSED**
+
+Manual/operator/system health gate prevents destructive action.
+
+### 10.6 Hysteresis
+
+Guardian never acts as:
+
+`if disk > threshold then delete one row/chunk`.
+
+When HIGH is entered, the controller continues eligible retirement until one of these happens:
+
+- used percent <= LOW WATER **and** free bytes >= TARGET FREE;
+- no more eligible candidates exist;
+- per-cycle safety limits are reached;
+- a health/safety gate fails.
+
+This prevents oscillation around one threshold.
+
+After one bounded cycle, Guardian re-measures storage before continuing.
+
+### 10.7 HIGH-WATER safety formula
+
+HIGH WATER must be chosen so reaching it still leaves enough working room for:
+
+- normal ingestion until the next Guardian cycle;
+- WAL;
+- PostgreSQL checkpoints/maintenance;
+- indexes/temp files;
+- rollup finalization;
+- archive staging when enabled;
+- Docker/OS/log growth;
+- unexpected short-term ingest burst.
+
+Therefore:
+
+```text
+space remaining at HIGH
+>
+maintenance reserve
++ worst-case ingestion reserve
++ retirement/archive working reserve
++ safety margin
+```
+
+P10 must prove this inequality for the deployment.
+
+A HIGH threshold chosen only because "75% sounds safe" is not acceptable.
+
+### 10.8 Guardian modes
+
+Guardian mode is independent from pressure state.
+
+Modes:
+
+```text
+OBSERVE
+DRY_RUN
+ACTIVE
+```
+
+**OBSERVE**
+
+- measure capacity;
+- discover candidates;
+- evaluate eligibility;
+- emit alarms/diagnostics;
+- write no archive;
+- delete nothing.
+
+**DRY_RUN**
+
+- execute the complete decision path;
+- acquire/check control lock;
+- calculate candidate order;
+- evaluate all P1-P5/P7 gates;
+- calculate estimated reclaim;
+- produce the exact action plan/audit preview;
+- delete nothing.
+
+Dry-run may validate existing archives, but does not create large same-disk archive artifacts merely to simulate ACTIVE behavior.
+
+**ACTIVE**
+
+- may perform approved archive workflow;
+- may retire eligible RAW chunks;
+- writes immutable audit evidence.
+
+Deployment must progress:
+
+`OBSERVE -> DRY_RUN -> ACTIVE`
+
+through explicit acceptance.
+
+### 10.9 Dataset retention classes
+
+Guardian acts only on an explicit allowlist.
+
+Every historical dataset has one retention class:
+
+- `RAW_RETIRABLE`;
+- `RAW_ARCHIVE_REQUIRED`;
+- `PERMANENT`;
+- `PROTECTED_NO_POLICY`.
+
+Initial target classifications after P1-P5 certification:
+
+**Potentially RAW-retirable**
+
+- `telemetry_samples`;
+- `telemetry_entity_samples`;
+
+but only for ranges whose replacement contracts are certified.
+
+**Permanent / never selected**
+
+- P1 canonical energy state;
+- P1 epochs/reconciliation;
+- P2 Current State;
+- P3 HOURLY;
+- P3 DAILY;
+- P3 MONTHLY;
+- P5 migration/watermark ledger;
+- retention audit ledger;
+- telemetry bindings/topology authority;
+- SNMP progression/idempotency state required for ongoing ingestion.
+
+**Protected by default**
+
+- `industrial_observations`.
+
+The repository currently states explicitly that `industrial_observations` has no automatic deletion policy. P6 therefore does not make it eligible until a separate historical/retention contract proves what permanent representation replaces it.
+
+Unknown/new hypertables default to `PROTECTED_NO_POLICY`.
+
+### 10.10 Retention cohort
+
+Retirement eligibility is decided for a time range/cohort, not merely "an old table row".
+
+A logical retention cohort identifies:
+
+- dataset;
+- Timescale chunk/range;
+- UTC start/end;
+- P5 watermark state;
+- permanent rollup coverage;
+- query-router readiness;
+- archive requirement/status;
+- legal/operator holds;
+- estimated bytes reclaimable.
+
+Where two RAW datasets jointly support one public/certified contract, the cohort readiness model must prove that retiring either one cannot make that contract unreconstructible.
+
+### 10.11 Absolute semantic eligibility gate
+
+A RAW chunk/range is eligible only when ALL required conditions hold:
+
+1. dataset is explicitly allowlisted for retirement;
+2. P5 state for the entire range is `FROZEN`;
+3. P3 permanent HOURLY representation is verified for the entire range, including explicit known-gap/no-data evidence;
+4. P1 lifetime does not depend on that RAW range;
+5. P2 Current State does not depend on that RAW range;
+6. P4 queries for that range are certified to use permanent tiers;
+7. QDF/other contract-specific aggregates required for that range are preserved;
+8. archive policy is satisfied when archive is required;
+9. no active migration/backfill/reconciliation owns the range;
+10. no legal/operator/manual retention hold exists;
+11. no unresolved ambiguity/failure watermark exists;
+12. the whole physical chunk is eligible; no protected interval shares the same chunk.
+
+If any condition fails:
+
+`NOT ELIGIBLE`
+
+There is no "best effort delete" path around this gate.
+
+### 10.12 Minimum RAW window
+
+Normal HIGH-WATER retirement may select only chunks whose complete range is older than:
+
+`now - MIN_RAW_RETENTION_WINDOW`
+
+The window is a **guaranteed online high-fidelity horizon**, not the primary trigger.
+
+Example semantics:
+
+```text
+MIN_RAW_RETENTION_WINDOW = N days
+
+normal HIGH pressure:
+chunks newer than N days are protected
+
+disk below HIGH:
+RAW may remain much older than N days
+```
+
+Thus Site Mapper keeps as much RAW as capacity permits while guaranteeing at least the contracted minimum under normal operation.
+
+### 10.13 Emergency RAW-window breach
+
+At EMERGENCY, the system may need to choose between:
+
+- violating the minimum RAW-resolution guarantee; or
+- allowing PostgreSQL/OS storage exhaustion.
+
+P6 freezes the recommended policy:
+
+**system survival wins over the minimum RAW window, but never over semantic preservation.**
+
+Therefore an EMERGENCY candidate may be younger than `MIN_RAW_RETENTION_WINDOW` only if:
+
+- its permanent HOURLY/required rollups are already VERIFIED/FROZEN;
+- P1/P2/P4 independence gates already pass;
+- required archive policy passes;
+- a critical alarm is emitted;
+- the guarantee breach is recorded explicitly in the retention audit;
+- the candidate remains the oldest safely retireable range.
+
+Emergency may reduce resolution early.
+
+Emergency may **never** destroy the only surviving representation of a period.
+
+A deployment requiring "never breach minimum RAW under any circumstance" may disable emergency-window breach, but P10 must then provision enough storage that host survival is guaranteed by other means.
+
+### 10.14 Chunk-level only
+
+Guardian retires Timescale RAW at chunk/range granularity.
+
+It does not perform high-volume row-by-row `DELETE` to manufacture free space.
+
+Reasons:
+
+- chunk retirement is operationally bounded;
+- avoids massive row churn;
+- avoids unnecessary vacuum pressure;
+- aligns lifecycle with historical time ranges;
+- is auditable.
+
+Guardian discovers actual Timescale chunk boundaries at runtime.
+
+It does not assume a one-day, seven-day or any other fixed chunk size.
+
+If one chunk overlaps both an eligible and protected period, the whole chunk remains protected.
+
+Future schema/chunk-interval tuning may improve retention granularity, but Guardian never carves a protected chunk destructively.
+
+### 10.15 Candidate ordering
+
+Normal and emergency retirement use:
+
+`oldest safely eligible first`
+
+Tie-breaking is deterministic.
+
+Guardian does not prioritize a newer large chunk merely because it frees more bytes unless a future explicitly approved policy says otherwise.
+
+This keeps temporal RAW retention intuitive and maximizes the newest high-fidelity horizon.
+
+### 10.16 Control-loop algorithm
+
+Conceptual ACTIVE cycle:
+
+```text
+acquire single Guardian lock
+        |
+        v
+measure filesystem pressure
+        |
+        +-- NORMAL --> record health / exit
+        |
+        v
+HIGH or EMERGENCY
+        |
+        v
+load retention policy + P5/P3/P4 watermarks
+        |
+        v
+discover physical RAW chunks
+        |
+        v
+build oldest-first eligible candidate list
+        |
+        +-- none --> BLOCKED + critical alarm
+        |
+        v
+for each bounded candidate:
+    revalidate all eligibility gates
+    satisfy/verify archive policy if required
+    write retirement INTENT
+    retire exact approved RAW chunk/range
+    verify database/chunk result
+    measure filesystem again
+    write retirement RESULT
+    stop at LOW/TARGET or cycle limits
+        |
+        v
+release lock
+```
+
+Eligibility is revalidated immediately before the destructive action; a stale dry-run plan cannot authorize a later deletion by itself.
+
+### 10.17 Two-phase retirement intent
+
+Before a destructive action, Guardian persists a retirement intent containing:
+
+- unique action ID;
+- dataset/chunk;
+- exact time range;
+- eligibility evidence versions;
+- rollup/watermark references;
+- archive reference where required;
+- storage measurement before;
+- reason: HIGH or EMERGENCY;
+- expected reclaim;
+- Guardian version/mode.
+
+After the database operation, the same action receives a result:
+
+- success/failure;
+- actual observed chunk state;
+- storage measurement after;
+- observed reclaimed bytes;
+- timestamp/error.
+
+A crash between intent and result is recoverable by inspecting actual chunk existence and reconciling the action ledger.
+
+The operation is never blindly repeated from an unfinished intent.
+
+### 10.18 Archive interaction
+
+P7 defines archive mechanics.
+
+P6 only freezes the decision rule:
+
+- if policy = `ARCHIVE_REQUIRED`, deletion cannot occur until archive is VERIFIED;
+- if policy = `ARCHIVE_OPTIONAL`, absence of archive does not block retirement after all semantic gates pass;
+- if archive target shares the same pressured filesystem, Guardian must account for staging/final archive bytes before starting it;
+- Guardian never fills the last free space while trying to create the archive that was supposed to free space.
+
+If required archive cannot be completed safely under current storage pressure:
+
+`BLOCKED_ARCHIVE`
+
+and operator intervention/external capacity is required.
+
+### 10.19 Health gates
+
+Normal ACTIVE retirement requires:
+
+- Timescale/PostgreSQL reachable;
+- retention/watermark metadata readable;
+- Guardian lock acquired;
+- permanent rollup evidence readable;
+- archive verification readable when required;
+- no active conflicting migration/reconciliation for the range.
+
+If the Guardian cannot prove eligibility, it fails closed.
+
+EMERGENCY does not authorize blind deletion under metadata corruption/unavailability.
+
+A storage emergency with unverifiable eligibility becomes:
+
+`BLOCKED_CRITICAL`
+
+and must trigger the highest operational alarm.
+
+### 10.20 Live-ingestion priority
+
+Guardian work is subordinate to ingest availability.
+
+Controls include:
+
+- bounded number of chunks per cycle;
+- bounded reclaim target per cycle;
+- pause between actions;
+- re-measure pressure after every retirement;
+- stop/pause if PostgreSQL health/latency degrades materially;
+- no expensive full-table rewrites/vacuum-full as part of Guardian;
+- avoid backfill/reconciliation concurrency on the same range.
+
+Guardian frees space; it must not become the cause of ingestion outage.
+
+### 10.21 Manual controls
+
+Operations must be able to:
+
+- globally pause Guardian;
+- force mode back to OBSERVE;
+- pin/hold a dataset or time range;
+- inspect candidate reasons;
+- inspect blocked reasons;
+- acknowledge emergency-window breaches;
+- request a dry-run;
+- view the last retirement actions.
+
+Manual "delete this chunk" must still pass the absolute semantic eligibility gate.
+
+Operator intent cannot bypass P1/P2/P3/P4 safety invariants through the normal Guardian interface.
+
+### 10.22 Audit ledger
+
+Every control cycle/action records enough information to prove why data was or was not retired.
+
+Minimum action evidence:
+
+- action/cycle ID;
+- Guardian mode/state;
+- dataset;
+- chunk/range;
+- rows/estimated rows where available;
+- estimated bytes;
+- filesystem total/used/free before;
+- filesystem total/used/free after;
+- DB size before/after where available;
+- HIGH/EMERGENCY trigger reason;
+- minimum-RAW-window status;
+- P5 freeze/watermark reference;
+- P3 rollup reference;
+- P4 query-readiness reference;
+- archive reference/checksum when applicable;
+- hold/block reasons;
+- result/error;
+- started/completed timestamps.
+
+Audit data itself is PERMANENT and never selected as RAW.
+
+### 10.23 Monitoring and alarms
+
+Guardian must surface at least:
+
+- mode;
+- pressure state;
+- used percent;
+- free bytes;
+- distance to HIGH/EMERGENCY;
+- current RAW horizon;
+- minimum guaranteed RAW horizon;
+- eligible RAW bytes;
+- blocked RAW bytes;
+- oldest eligible timestamp;
+- last successful retirement;
+- reclaimed bytes last cycle/day;
+- last error;
+- blocked reason;
+- emergency-window breach count;
+- archive blockage status.
+
+Alarm classes include:
+
+- approaching HIGH;
+- HIGH entered;
+- EMERGENCY entered;
+- no eligible chunks under pressure;
+- archive-required but blocked;
+- Guardian unhealthy/not running;
+- capacity probe unavailable;
+- post-retirement verification failure;
+- emergency minimum-window breach.
+
+### 10.24 Guardian availability
+
+Guardian failure must not stop normal telemetry ingestion by itself.
+
+However, prolonged Guardian unavailability while disk usage rises is a capacity risk and must alarm.
+
+Guardian diagnostics require a heartbeat/last-successful-cycle timestamp so "controller dead" is distinguishable from "nothing needed to delete".
+
+### 10.25 Storage-pressure forecast
+
+Guardian may calculate a non-authoritative forecast:
+
+`time_to_high / time_to_emergency`
+
+using recent observed growth.
+
+The forecast is advisory only because ingest rate, WAL and other host writes can change.
+
+Destructive action remains threshold/gate driven, not forecast driven.
+
+Forecasting exists to give operators time to add capacity before EMERGENCY.
+
+### 10.26 Post-retirement verification
+
+After every successful retirement action:
+
+1. confirm the approved physical chunk/range no longer exists in RAW;
+2. confirm permanent rollup/lifecycle metadata still exists;
+3. execute a bounded P4 historical probe at the permanent supported resolution;
+4. confirm P1 lifetime state unchanged;
+5. confirm P2 Current State unchanged;
+6. record storage measurement after action.
+
+If post-retirement historical/current verification fails:
+
+- stop further retirement immediately;
+- enter `PAUSED/CRITICAL`;
+- preserve all remaining RAW;
+- require operator investigation.
+
+P7 archive, if available, may enable recovery of the retired detail; Guardian does not automatically rehydrate during the same failure loop.
+
+### 10.27 Cross-dataset protection
+
+The same time range may exist in:
+
+- `telemetry_samples`;
+- `telemetry_entity_samples`;
+- `industrial_observations`;
+- certified aggregate tables.
+
+Guardian treats them as separate physical datasets but understands contract dependencies.
+
+Deleting `telemetry_samples` does not imply `telemetry_entity_samples` is automatically safe to delete, or vice versa.
+
+Each dataset/range must have its own replacement/readiness proof.
+
+If a public contract still reads one RAW dataset, that dataset remains protected even if another representation for different semantics exists.
+
+### 10.28 P6 activation gate
+
+Guardian may be deployed in OBSERVE before P5 completion.
+
+Guardian may enter DRY_RUN after candidate/watermark metadata exists.
+
+Guardian may enter ACTIVE only when all are true:
+
+- P1 certified;
+- P2 certified;
+- P3 permanent rollups active;
+- P4 query router primary/certified for candidate ranges;
+- P5 migration/read cutover complete for those ranges;
+- P7 archive path certified when required;
+- P10 thresholds/reserves approved;
+- P11 destructive-retention UAT cases passed.
+
+No configuration flag alone can make an uncertified range eligible.
+
+### 10.29 P6 acceptance scenarios
+
+P6 is implementation-ready only if these scenarios have deterministic expected outcomes:
+
+1. **NORMAL:** no destructive action occurs.
+2. **HIGH with eligible chunks:** oldest eligible chunks retire until LOW/TARGET or cycle bound.
+3. **HIGH with no eligible chunks:** no deletion; BLOCKED alarm.
+4. **EMERGENCY with older eligible RAW:** retire oldest safe RAW aggressively within cycle controls.
+5. **EMERGENCY inside minimum RAW window:** may breach only the RAW-window guarantee, never semantic survival gates; critical audit/alarm required.
+6. **Unfrozen hour:** containing chunk is never eligible.
+7. **Chunk partly protected:** whole chunk remains.
+8. **Unknown hypertable:** protected by default.
+9. **industrial_observations:** remains protected until a separate policy exists.
+10. **Archive required/not verified:** deletion blocked.
+11. **Archive required on same nearly-full disk:** Guardian refuses unsafe staging.
+12. **P1 lifetime dependency:** chunk not eligible.
+13. **P2 Current State dependency:** chunk not eligible.
+14. **P4 still reading RAW:** chunk not eligible.
+15. **QDF contract evidence missing:** affected RAW remains protected.
+16. **Manual hold:** candidate excluded.
+17. **Two Guardian instances:** only one obtains destructive leadership.
+18. **Crash after retirement intent:** next run reconciles actual chunk state before acting.
+19. **Storage measurement unavailable:** no destructive action.
+20. **Post-retirement probe fails:** further deletion stops immediately.
+21. **Live DB health degrades:** Guardian yields/pauses.
+22. **Below LOW after action:** loop stops.
+23. **Disk remains above HIGH but cycle cap reached:** exits safely and resumes next cycle.
+24. **RAW retirement:** Current/Lifetime/Modbus values remain unchanged.
+25. **Old historical query after drop:** returns permanent rollup with actual resolution/coverage metadata.
+
+### 10.30 P6 frozen invariants
+
+1. Storage pressure, not age alone, triggers retirement.
+2. Filesystem free space is the survival authority; DB size alone is insufficient.
+3. LOW < HIGH < EMERGENCY and absolute free-byte reserves are mandatory.
+4. Exact thresholds are capacity-model outputs, not arbitrary constants.
+5. Guardian acts only on explicitly allowlisted RAW datasets.
+6. Unknown datasets and `industrial_observations` are protected by default.
+7. Permanent Current/Lifetime/Rollups/Audit data are never retirement candidates.
+8. Every retirement range must already be P5 VERIFIED/FROZEN and P4-independent from RAW.
+9. Oldest safely eligible RAW retires first.
+10. Chunk-level retirement is required; no bulk row-by-row deletion.
+11. A partially protected chunk is wholly protected.
+12. HIGH retirement respects the guaranteed minimum RAW window.
+13. EMERGENCY may breach only the minimum RAW-resolution guarantee when explicitly enabled; it may never destroy the only surviving historical representation.
+14. If eligibility cannot be proven, Guardian fails closed.
+15. Hysteresis continues retirement toward LOW/TARGET rather than thrashing at HIGH.
+16. One destructive Guardian leader exists per storage domain.
+17. Every destructive action has before/after audit evidence.
+18. Guardian yields to live ingestion.
+19. A failed post-retirement validation stops further destructive work.
+20. Guardian ACTIVE is impossible before P1-P5/P7/P10/P11 gates are satisfied for the affected ranges.
 
 ## 11. P7 — Cold archive
 

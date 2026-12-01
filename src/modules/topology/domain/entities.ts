@@ -47,6 +47,20 @@ export interface EquipmentPresentation {
   readonly maxPerLine: number | null;
   readonly childrenVisibility: 'AUTO' | 'INLINE' | 'SUMMARY';
 }
+
+export type CurrentCalibrationStatus = 'ACTIVE' | 'SUPERSEDED';
+
+export interface CurrentCalibrationVersion {
+  readonly version: string;
+  readonly factor: number;
+  readonly validFrom: string;
+  readonly validTo?: string;
+  readonly status: CurrentCalibrationStatus;
+}
+
+export interface CurrentCalibration {
+  readonly versions: readonly CurrentCalibrationVersion[];
+}
 export type AccessPortType = 'POWER' | 'NETWORK' | 'CONTROL' | 'DATA' | 'GROUND' | 'CUSTOM';
 export type AccessPortDirection = 'INPUT' | 'OUTPUT' | 'BIDIRECTIONAL';
 export type AccessPortExposure = 'INTERNAL' | 'EXTERNAL';
@@ -213,6 +227,8 @@ export interface EquipmentNode extends TopologyBase {
   readonly childMode: EquipmentChildMode;
   /** Configured MQTT raw-point group, e.g. 0_2. Not a proven physical binding. */
   readonly telemetryPointPrefix?: string;
+  /** Versioned multiplicative current calibration. MQTT RAW is never overwritten. */
+  readonly currentCalibration?: CurrentCalibration;
   readonly presentation?: EquipmentPresentation;
   readonly children: readonly (string | null)[];
   readonly accessPorts: readonly AccessPort[];

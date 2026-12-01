@@ -62,6 +62,7 @@ export type TopologyError =
   | 'INVALID_CHILD_CAPACITY'
   | 'INVALID_EQUIPMENT_PRESENTATION'
   | 'INVALID_TELEMETRY_POINT_PREFIX'
+  | 'INVALID_CURRENT_CALIBRATION'
   | 'POSITION_SLOT_REQUIRED'
   | 'SLOT_OUT_OF_RANGE'
   | 'SLOT_OCCUPIED'
@@ -81,6 +82,7 @@ export interface ConfigureEquipmentInput {
   readonly aliases?: readonly string[];
   readonly manufacturer?: string | null;
   readonly model?: string | null;
+  readonly currentAdjustmentPercent?: number;
 }
 
 export interface TopologyNavigationNode {
@@ -519,6 +521,46 @@ export class TopologyService {
     }
 
     const equipmentType = input.equipmentType ?? node.equipmentType;
+    let currentCalibration = node.currentCalibration;
+    if (input.currentAdjustmentPercent !== undefined) {
+      const adjustment = input.currentAdjustmentPercent;
+      if (
+        equipmentType !== 'CIRCUIT_BREAKER' ||
+        !Number.isFinite(adjustment) ||
+        adjustment < -99 ||
+        adjustment > 100
+      ) {
+        return failure('INVALID_CURRENT_CALIBRATION');
+      }
+      const factor = 1 + adjustment / 100;
+      const versions = [...(node.currentCalibration?.versions ?? [])];
+      const active = versions.filter((version) => version.status === 'ACTIVE');
+      if (active.length > 1) return failure('INVALID_CURRENT_CALIBRATION');
+      const current = active[0];
+      if (!current || Math.abs(current.factor - factor) > 1e-9) {
+        const at = nowIso();
+        const nextNumber =
+          versions.reduce((highest, version) => {
+            const match = /^CAL-(\d+)$/.exec(version.version);
+            return match ? Math.max(highest, Number(match[1])) : highest;
+          }, 0) + 1;
+        currentCalibration = {
+          versions: [
+            ...versions.map((version) =>
+              version.status === 'ACTIVE'
+                ? { ...version, status: 'SUPERSEDED' as const, validTo: at }
+                : version,
+            ),
+            {
+              version: `CAL-${String(nextNumber).padStart(3, '0')}`,
+              factor,
+              validFrom: at,
+              status: 'ACTIVE' as const,
+            },
+          ],
+        };
+      }
+    }
     if (
       parent.kind === 'EQUIPMENT' &&
       parent.template?.allowedChildTypes?.length &&
@@ -646,6 +688,7 @@ export class TopologyService {
       ...(aliases?.length ? { aliases } : {}),
       ...(manufacturer ? { manufacturer } : {}),
       ...(model ? { model } : {}),
+      ...(currentCalibration ? { currentCalibration } : {}),
       updatedAt: nowIso(),
     };
     if (!telemetryPointPrefix && 'telemetryPointPrefix' in updated) {

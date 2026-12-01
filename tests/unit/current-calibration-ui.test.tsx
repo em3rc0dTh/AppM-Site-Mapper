@@ -96,5 +96,4 @@ describe('CAL-01 breaker UI contract', () => {
     expect(markup).toContain('Equivalent factor: 1.0000');
     expect(markup).toContain('Displayed current: 8.44 A');
   });
-
 });

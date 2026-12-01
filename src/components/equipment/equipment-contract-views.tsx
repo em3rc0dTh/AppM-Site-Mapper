@@ -163,7 +163,12 @@ function FramePreview({
 
 function BreakerMetrics({
   reading,
-}: Readonly<{ reading: CompositionBreakerTelemetry | undefined }>) {
+  showCurrentAdjustment = false,
+}: Readonly<{
+  reading: CompositionBreakerTelemetry | undefined;
+  showCurrentAdjustment?: boolean;
+}>) {
+  const t = useTranslations('equipmentView');
   return (
     <>
       {METRICS.map((item) => (
@@ -176,6 +181,18 @@ function BreakerMetrics({
             )}
           </strong>
           <small>{item.unit}</small>
+          {showCurrentAdjustment &&
+          item.key === 'currentA' &&
+          reading?.currentCalibrationFactor !== undefined ? (
+            <small className="ec-current-adjustment">
+              {t('currentAdjusted', {
+                percent: `${reading.currentCalibrationFactor >= 1 ? '+' : ''}${(
+                  (reading.currentCalibrationFactor - 1) *
+                  100
+                ).toFixed(2)}`,
+              })}
+            </small>
+          ) : null}
         </span>
       ))}
     </>
@@ -531,7 +548,7 @@ export function EquipmentContractViews({
           </div>
           {isInspectableBreakerTelemetry(readings[root.id]) ? (
             <div className="ec-breaker-metrics">
-              <BreakerMetrics reading={readings[root.id]} />
+              <BreakerMetrics reading={readings[root.id]} showCurrentAdjustment />
             </div>
           ) : (
             <p className="ec-breaker-no-data">{t('noReadings')}</p>
@@ -539,6 +556,28 @@ export function EquipmentContractViews({
           <p className="ec-breaker-source">
             {t('lastReceivedLima')} {lastReceivedLima ?? '—'}
           </p>
+          {focusedBreakerReading?.rawCurrentA !== undefined &&
+          focusedBreakerReading.currentA !== undefined &&
+          focusedBreakerReading.currentCalibrationFactor !== undefined ? (
+            <details className="ec-telemetry-source-details">
+              <summary>{t('measurementDetail')}</summary>
+              <p>
+                {t('originalCurrent')} {focusedBreakerReading.rawCurrentA.toFixed(2)} A
+              </p>
+              <p>
+                {t('appliedAdjustment')}{' '}
+                {focusedBreakerReading.currentCalibrationFactor >= 1 ? '+' : ''}
+                {((focusedBreakerReading.currentCalibrationFactor - 1) * 100).toFixed(2)}%
+              </p>
+              <p>
+                {t('equivalentFactor')}{' '}
+                {focusedBreakerReading.currentCalibrationFactor.toFixed(4)}
+              </p>
+              <p>
+                {t('displayedCurrent')} {focusedBreakerReading.currentA.toFixed(2)} A
+              </p>
+            </details>
+          ) : null}
           <details className="ec-telemetry-source-details">
             <summary>{t('sourceTechnical')}</summary>
             <p>

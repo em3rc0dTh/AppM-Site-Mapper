@@ -9,6 +9,10 @@ import { BdfbProjectionService } from '@/modules/power/application/bdfb-projecti
 import { buildBfdbBreakerReadings } from '@/modules/telemetry/domain/bfdb';
 import { buildBoundBfdbEquipmentPatches } from '@/modules/telemetry/domain/bfdb-bound-point';
 import { resolveBfdbWireProfile } from '@/modules/telemetry/domain/bfdb-wire-layout';
+import {
+  applyCurrentCalibrationToBreakerReadings,
+  applyCurrentCalibrationToEquipmentSample,
+} from '@/modules/telemetry/domain/measurement-calibration';
 import type {
   TelemetryBinding,
   TelemetrySample,
@@ -162,6 +166,12 @@ export class TelemetryService {
 
     const sourceNode = await this.topologyRepository.getById(target.id);
     const ownerId = sourceNode?.kind === 'EQUIPMENT' ? sourceNode.deviceId : target.id;
+    const equipmentForOwner =
+      normalized.value.protocol === 'BFDB' &&
+      (target.type === 'DEVICE' || target.type === 'EQUIPMENT')
+        ? await this.topologyRepository.listEquipmentForDevice(ownerId)
+        : [];
+    const equipmentById = new Map(equipmentForOwner.map((item) => [item.id, item]));
 
     // Site Mapper topology is the physical authority. MQTT never creates a breaker.
     // When a BFDB point matches an already-existing panel/position uniquely, persist
@@ -192,10 +202,14 @@ export class TelemetryService {
     }
 
     if (normalized.value.protocol === 'BFDB' && breakerReadings.readings.length) {
+      const calibratedReadings = applyCurrentCalibrationToBreakerReadings(
+        breakerReadings.readings,
+        equipmentById,
+      );
       breakerReadings = {
         ...breakerReadings,
         readings: await this.electricalDerivation.applyBreakerReadings(
-          breakerReadings.readings,
+          calibratedReadings,
           normalized.value.messageId,
         ),
       };
@@ -256,8 +270,8 @@ export class TelemetryService {
       );
       if (breakerTargets.size) {
         // Resolve inventory once per source packet, not once for every circuit.
-        const equipment = await this.topologyRepository.listEquipmentForDevice(ownerId);
-        const byId = new Map(equipment.map((item) => [item.id, item]));
+        const equipment = equipmentForOwner;
+        const byId = equipmentById;
         const verified = new Set<string>();
         const physicalLocations = new Map<string, { panelLabel: string; position: number }>();
         const identityResolver = new TelemetryIdentityResolver(this.topologyRepository);
@@ -297,15 +311,14 @@ export class TelemetryService {
           if (position <= 0) continue;
           physicalLocations.set(id, { panelLabel: panel.name, position });
         }
-        const ownPatches = await this.electricalDerivation.applyEquipmentSamples(
-          buildBoundBfdbEquipmentPatches(
-            normalized.value,
-            bindings,
-            verified,
-            physicalLocations,
-            wireProfileResolution?.effective,
-          ),
-        );
+        const calibratedPatches = buildBoundBfdbEquipmentPatches(
+          normalized.value,
+          bindings,
+          verified,
+          physicalLocations,
+          wireProfileResolution?.effective,
+        ).map((patch) => applyCurrentCalibrationToEquipmentSample(patch, byId.get(patch.targetId)));
+        const ownPatches = await this.electricalDerivation.applyEquipmentSamples(calibratedPatches);
         for (const own of ownPatches) {
           this.hub.publish(own);
           void this.captureHistory(own);

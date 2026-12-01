@@ -488,3 +488,23 @@ are required for a certified whole-cabinet SNMP load. The canonical extension
 is appended to [Domain Contract v1.2](../domain/contracts/v1.2/domain-contract.md)
 and the executable commissioning rules are appended to
 [SNMP input-feed telemetry](snmp-feed-ingestion.md).
+
+
+## CAL-01 current measurement calibration
+
+A commissioned Circuit Breaker may carry one ACTIVE versioned current adjustment. The source MQTT envelope is not mutated.
+
+```text
+I source -> rawCurrentA
+rawCurrentA * active factor -> currentA
+abs(voltageV * currentA) -> powerW
+integral(powerW) -> Site Mapper energyKwh
+```
+
+The effective `currentA` is the value used by Latest State, operational views, aggregates, alarms, history and the accepted Modbus output path. The same metric retains `rawValue`, `calibrationFactor` and `calibrationVersion` as provenance.
+
+Timescale `telemetry_samples` stores `current_a` as the effective value and additionally stores `raw_current_a`, `current_calibration_factor` and `current_calibration_version`. The original MQTT packet remains separate RAW evidence.
+
+Calibration is per canonical breaker Equipment. Factors from one QDF are never copied to another QDF as an implicit default. Absence of an approved calibration is equivalent to factor 1.0000.
+
+See [Measurement Calibration Layer](../architecture/measurement-calibration.md) and [Calibration UI](../ui/measurement-calibration-ui.md).

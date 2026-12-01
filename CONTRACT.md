@@ -1467,3 +1467,20 @@ verified interpretation and approved registry allocation, not a code change.
 TimescaleDB (including rawValue) → optional approved Modbus register → Metasys FC03
 with matching identity/time/value and unavailable-data behavior. No field certification
 is implied by static source review.
+
+
+## CAL-01-INV-001 — Versioned current calibration
+
+Circuit-breaker current calibration is canonical Equipment configuration. MQTT RAW remains immutable evidence. Site Mapper may produce an effective current only from the single ACTIVE version for that breaker:
+
+```text
+effectiveCurrentA = rawCurrentA * activeFactor
+```
+
+Changing the adjustment creates a new `CAL-NNN` version and supersedes the previous active version. No React view, aggregate, historian adapter or Modbus consumer may apply an additional factor.
+
+## CAL-01-INV-002 — Electrical consistency and provenance
+
+BFDB operational power is derived from voltage and effective current. Site Mapper-derived energy integrates that effective power. Timescale records effective current together with RAW current, factor and calibration version; later factor changes do not rewrite earlier rows. Operational UI and Modbus/Metasys therefore consume the same accepted effective measurement.
+
+Canonical details: [Measurement Calibration Layer](docs/architecture/measurement-calibration.md).

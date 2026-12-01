@@ -110,6 +110,7 @@ async function handlePATCH(request: Request, context: Context) {
         'aliases',
         'manufacturer',
         'model',
+        'currentAdjustmentPercent',
       ]) ||
       (body.equipmentType !== undefined && !parseEquipmentType(body.equipmentType)) ||
       (body.childMode !== undefined && !parseEquipmentChildMode(body.childMode)) ||
@@ -126,6 +127,11 @@ async function handlePATCH(request: Request, context: Context) {
       (body.model !== undefined &&
         body.model !== null &&
         (typeof body.model !== 'string' || body.model.length > 120)) ||
+      (body.currentAdjustmentPercent !== undefined &&
+        (typeof body.currentAdjustmentPercent !== 'number' ||
+          !Number.isFinite(body.currentAdjustmentPercent) ||
+          body.currentAdjustmentPercent < -99 ||
+          body.currentAdjustmentPercent > 100)) ||
       (body.aliases !== undefined &&
         (!Array.isArray(body.aliases) ||
           body.aliases.length > 20 ||
@@ -182,6 +188,9 @@ async function handlePATCH(request: Request, context: Context) {
         ? { manufacturer: body.manufacturer }
         : {}),
       ...(body.model === null || typeof body.model === 'string' ? { model: body.model } : {}),
+      ...(typeof body.currentAdjustmentPercent === 'number'
+        ? { currentAdjustmentPercent: body.currentAdjustmentPercent }
+        : {}),
       ...(body.presentation
         ? {
             presentation: body.presentation as {

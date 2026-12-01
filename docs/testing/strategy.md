@@ -57,3 +57,16 @@ production deployment. Verify demo evidence separately using the
 ## Truth boundary
 
 Repository CI does not prove production MongoDB/MQTT connectivity, customer-data migration execution, physical hardware integration or production-scale load. Those require operational evidence.
+
+## CAL-01 certification coverage
+
+Current calibration adds mandatory tests at each relevant layer:
+
+- **Unit:** single ACTIVE calibration, factor application and no double-calibration.
+- **Integration:** `CAL-001 → CAL-002` version transition through Equipment configuration.
+- **Telemetry integration:** RAW current is preserved; effective current is produced before derived power/energy.
+- **UI contract:** Panel columns remain unchanged; calibration detail appears only on Circuit Breaker detail/configuration.
+- **History contract:** Timescale serialization carries effective current plus RAW current, factor and version.
+- **CI/build:** typecheck, lint, format, unit/integration tests and production build remain release gates.
+
+Repository CI proves software behavior only. It does not certify the physical accuracy of a Hall sensor or a field-derived factor.

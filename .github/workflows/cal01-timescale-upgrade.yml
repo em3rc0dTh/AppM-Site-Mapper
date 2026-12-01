@@ -59,12 +59,31 @@ jobs:
           );
           SQL
 
-      - name: Apply migration 006 twice
+      - name: Build real telemetry-store image
+        run: docker build -t site-mapper-telemetry-store:cal01 infra/telemetry-store
+
+      - name: Start upgraded telemetry-store against existing schema
         run: |
-          psql -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry \
-            -v ON_ERROR_STOP=1 -f infra/telemetry-store/init/006-current-calibration.sql
-          psql -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry \
-            -v ON_ERROR_STOP=1 -f infra/telemetry-store/init/006-current-calibration.sql
+          docker run -d --name cal01-store --network host \
+            -e TIMESCALE_DSN='postgresql://site_mapper:ci-cal01-upgrade@127.0.0.1:55432/site_mapper_telemetry' \
+            -e STORE_ENV=development \
+            -e TELEMETRY_STORE_TOKEN=ci-placeholder-token \
+            -e STORE_HOST=127.0.0.1 \
+            -e STORE_PORT=18081 \
+            site-mapper-telemetry-store:cal01
+
+          for attempt in $(seq 1 30); do
+            if docker logs cal01-store 2>&1 | grep -q 'SITE_MAPPER_TELEMETRY_STORE_READY'; then
+              exit 0
+            fi
+            if ! docker inspect -f '{{.State.Running}}' cal01-store | grep -qx true; then
+              docker logs cal01-store
+              exit 1
+            fi
+            sleep 1
+          done
+          docker logs cal01-store
+          exit 1
 
       - name: Prove additive upgrade preserves old history
         run: |
@@ -76,3 +95,40 @@ jobs:
 
           test "$(psql -At -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry -c \
             "SELECT COUNT(*) FROM telemetry_samples WHERE message_id='before-cal-01' AND raw_current_a IS NULL AND current_calibration_factor IS NULL AND current_calibration_version IS NULL")" = "1"
+
+      - name: Restart telemetry-store to prove migration idempotency
+        run: |
+          docker rm -f cal01-store
+          docker run -d --name cal01-store --network host \
+            -e TIMESCALE_DSN='postgresql://site_mapper:ci-cal01-upgrade@127.0.0.1:55432/site_mapper_telemetry' \
+            -e STORE_ENV=development \
+            -e TELEMETRY_STORE_TOKEN=ci-placeholder-token \
+            -e STORE_HOST=127.0.0.1 \
+            -e STORE_PORT=18081 \
+            site-mapper-telemetry-store:cal01
+
+          for attempt in $(seq 1 30); do
+            if docker logs cal01-store 2>&1 | grep -q 'SITE_MAPPER_TELEMETRY_STORE_READY'; then
+              exit 0
+            fi
+            if ! docker inspect -f '{{.State.Running}}' cal01-store | grep -qx true; then
+              docker logs cal01-store
+              exit 1
+            fi
+            sleep 1
+          done
+          docker logs cal01-store
+          exit 1
+
+      - name: Final schema and history assertion
+        run: |
+          test "$(psql -At -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry -c \
+            "SELECT COUNT(*) FROM telemetry_samples WHERE message_id='before-cal-01'")" = "1"
+          test "$(psql -At -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry -c \
+            "SELECT COUNT(*) FROM information_schema.columns WHERE table_name='telemetry_samples' AND column_name IN ('raw_current_a','current_calibration_factor','current_calibration_version')")" = "3"
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          docker logs cal01-store 2>&1 || true
+          psql -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry -c '\d+ telemetry_samples' || true

@@ -404,7 +404,10 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
                   receivedAt: string;
                   metrics: unknown;
                 }> = [...(result.value.breakerReadings ?? [])]
-                  .filter((reading) => reading.receivedAt === result.value.receivedAt)
+                  // Detached LIVE work may overlap with later MQTT chunks. Correlate
+                  // Modbus fan-out with this callback's immutable transport timestamp,
+                  // never the merged hub.latest() timestamp returned by ingest().
+                  .filter((reading) => reading.receivedAt === receivedAt)
                   .map((reading) => ({
                     sourceIdentity: reading.sourceIdentity,
                     rawPointId: reading.modbusPointId ?? reading.rawPointId,
@@ -420,8 +423,8 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
                     (item) =>
                       item.targetType === 'EQUIPMENT' &&
                       Boolean(item.sourcePointId) &&
-                      item.sourceIdentity === result.value.sourceIdentity &&
-                      item.receivedAt === result.value.receivedAt &&
+                      item.sourceIdentity === serial &&
+                      item.receivedAt === receivedAt &&
                       Boolean(item.metricBindingIds?.length),
                   );
                 const rawPacket: unknown = JSON.parse(new TextDecoder().decode(payload));

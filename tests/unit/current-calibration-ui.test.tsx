@@ -54,16 +54,47 @@ describe('CAL-01 breaker UI contract', () => {
       <EquipmentContractViews root={panel} equipmentById={byId} readings={readings} />,
     );
     expect(panelMarkup).toContain('I · A');
-    expect(panelMarkup).not.toContain('Adjusted +6.38%');
+    expect(panelMarkup).not.toContain('Adjustment +6.38%');
     expect(panelMarkup).not.toContain('Measurement detail');
 
     const breakerMarkup = renderWithIntl(
       <EquipmentContractViews root={breaker} equipmentById={byId} readings={readings} />,
     );
-    expect(breakerMarkup).toContain('Adjusted +6.38%');
+    expect(breakerMarkup).toContain('Adjustment +6.38%');
     expect(breakerMarkup).toContain('Measurement detail');
     expect(breakerMarkup).toContain('Original current: 9.01 A');
     expect(breakerMarkup).toContain('Equivalent factor: 1.0638');
     expect(breakerMarkup).toContain('Displayed current: 9.58 A');
   });
+
+  it('shows the measurement context even when the active adjustment is implicitly zero', () => {
+    const breaker = node('Breaker A', 'CIRCUIT_BREAKER');
+    const byId = new Map([[breaker.id, breaker]]);
+    const reading: CompositionBreakerTelemetry = {
+      status: 'LIVE',
+      voltageV: -53.79,
+      currentA: 8.44,
+      powerW: 453.9876,
+      energyKwh: 0.0014,
+      receivedAt: stamp,
+      sourceIdentity: 'AMC16-FDK',
+      sourcePointId: '0_1_2',
+    };
+
+    const markup = renderWithIntl(
+      <EquipmentContractViews
+        root={breaker}
+        equipmentById={byId}
+        readings={{ [breaker.id]: reading }}
+      />,
+    );
+
+    expect(markup).toContain('Adjustment 0.00%');
+    expect(markup).toContain('Measurement detail');
+    expect(markup).toContain('Original current: 8.44 A');
+    expect(markup).toContain('Applied adjustment: 0.00%');
+    expect(markup).toContain('Equivalent factor: 1.0000');
+    expect(markup).toContain('Displayed current: 8.44 A');
+  });
+
 });

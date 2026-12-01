@@ -10,6 +10,7 @@ COPY init/002-entity-telemetry.sql .
 COPY init/003-snmp-atomic-batches.sql .
 COPY init/004-industrial-observations.sql .
 COPY init/005-snmp-feed-energy.sql .
+COPY init/006-current-calibration.sql .
 
 EXPOSE 8080
 

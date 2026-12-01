@@ -4660,23 +4660,604 @@ P8 is implementation-ready only if these scenarios have deterministic expected o
 17. Production Timescale version must be pinned and certified; `latest-pg16` is not an acceptable final production lifecycle contract.
 18. `industrial_observations` remains protected until its own retention/replacement contract exists.
 
-## 13. P9 — Modbus / Metasys compatibility
+## 13. P9 — Modbus / Metasys Compatibility
 
-This hardening preserves the existing frozen wire contract:
+**P9 status:** planned/frozen for implementation design. No Modbus address, datatype, Unit ID, function-code, registry, missing-data policy or customer workbook change is authorized by this section alone.
 
-- FC04;
-- existing Unit IDs;
-- existing breaker addresses;
-- existing QDF total addresses;
-- V, A, kW, kWh engineering units;
-- FLOAT32/two-register representation;
-- existing point ordering.
+P9 guarantees that P1-P8 may change internal persistence, lifetime ownership, current-state recovery, rollups and RAW retention **without changing the commissioned Site Mapper -> Metasys wire surface**.
 
-Internal canonical energy precision may be higher than FLOAT32. Modbus remains an output representation, never the canonical persistence authority.
+### 13.1 Existing executable/customer baseline
 
-No automatic kWh -> MWh unit change is permitted on the wire.
+The existing repository contract defines:
 
-Any future need to improve long-term Modbus lifetime precision requires a separately versioned extension, not mutation of existing addresses.
+- Modbus TCP / MBAP;
+- read-only FC04 — Read Input Registers;
+- production/customer port 502 after approved OT publication;
+- internal/default bridge listener 1502;
+- source-to-Unit-ID mapping is explicit and must never be guessed from topology;
+- customer mapping:
+  - Unit ID 1 = QDF-2;
+  - Unit ID 2 = QDF-4;
+  - Unit ID 3 = QDF-5;
+- 96 breakers per Unit ID;
+- breaker labels 01-A..48-A then 01-B..48-B;
+- four breaker measurements:
+  - Voltage V;
+  - Current A;
+  - Power kW;
+  - Energy kWh;
+- IEEE-754 FLOAT32;
+- two 16-bit registers per value;
+- network big-endian bytes;
+- high word first;
+- zero-based Modbus PDU addressing;
+- documentary 4xxxx references may be one-based for Metasys/operator handoff.
+
+P9 freezes those characteristics.
+
+### 13.2 Base breaker map is immutable
+
+Per Unit ID:
+
+```text
+96 breakers
+x 4 metrics
+x 2 registers
+= 768 registers
+```
+
+Base breaker block:
+
+`0..767`
+
+For internal circuit ordinal `n = 1..96`:
+
+```text
+base = (n - 1) * 8
+
+Voltage = base + 0
+Current = base + 2
+Power   = base + 4
+Energy  = base + 6
+```
+
+No hardening migration may shift these addresses.
+
+The canonical runtime register-map module remains the executable allocation authority for the base map.
+
+### 13.3 Base QDF total 00 is immutable
+
+The existing client total block remains:
+
+| Metric | Start offset | Unit |
+| --- | ---: | --- |
+| Voltage | 768 | V |
+| Current | 770 | A |
+| Power | 772 | kW |
+| Energy | 774 | kWh |
+
+Total block:
+
+`768..775`
+
+Offsets `776..1023` remain reserved under the current contract.
+
+P1-P8 cannot repurpose those addresses.
+
+### 13.4 Governed extension remains additive
+
+The Metasys Eltek v1.3 governed extension begins at offset:
+
+`1024`
+
+The current runtime manifest is:
+
+`config/industrial/modbus-points.metasys-eltek-v1.3.json`
+
+Existing published extension points are immutable.
+
+The registry implementation already enforces:
+
+- published point removal/change is rejected;
+- registry version cannot regress;
+- adding points requires a new registry version.
+
+P9 adopts that behavior as a hardening invariant.
+
+### 13.5 Extension point layout and quality
+
+The governed extension reserves three registers per point:
+
+```text
+address + 0 / +1 = value representation
+address + 2      = bridge quality register
+```
+
+Current quality codes are:
+
+| Code | Meaning |
+| ---: | --- |
+| 0 | UNOBSERVED |
+| 1 | VALID |
+| 2 | STALE |
+| 3 | INVALID |
+| 4 | UNKNOWN |
+| 5 | OFFLINE |
+
+The hardening does not reinterpret these codes.
+
+Base breaker registers do not gain new adjacent quality registers; adding them would mutate the frozen base map.
+
+### 13.6 Current v1.3 datatype discrepancy gate
+
+The repository currently contains a documentary inconsistency:
+
+- the executable v1.3 runtime manifest declares the three customer status points at 1072, 1075 and 1078 as `FLOAT32`;
+- one later paragraph in `docs/telemetry/modbus-tcp-output.md` states that the v1.3 customer registry declares its three status fields as `UINT16`.
+
+The accessible repository search did not expose the referenced authoritative `Modbus_TCP_v1.3.xlsx` workbook for direct inspection during this planning step.
+
+Therefore P9 freezes the following safe rule:
+
+- **no datatype mutation is authorized by this hardening**;
+- BUILD/UAT must reconcile the runtime manifest, documentation and approved customer workbook before release;
+- until that reconciliation is completed, the currently executable manifest remains unchanged;
+- if the approved workbook proves a different datatype, that correction is treated as a separately reviewed customer-contract synchronization change, not a hidden consequence of telemetry-retention hardening.
+
+### 13.7 Engineering units remain frozen
+
+Canonical internal units may differ from wire representation.
+
+Current boundary:
+
+```text
+Voltage internal V   -> Modbus V
+Current internal A   -> Modbus A
+Power internal W     -> divide by 1000 -> Modbus kW
+Energy internal kWh  -> Modbus kWh
+```
+
+No UI auto-scaling rule may change Modbus units.
+
+Therefore:
+
+- no automatic kWh -> MWh;
+- no automatic kW -> MW;
+- no scale-factor mutation;
+- no hidden register reinterpretation.
+
+If future customer requirements need additional scaled points, they require additive/versioned addresses.
+
+### 13.8 P1 energy to breaker Energy registers
+
+After hardening, breaker Energy publication is sourced from the P1 canonical logical lifetime for that breaker/circuit.
+
+Conceptually:
+
+```text
+P1 energy_lifetime_kwh
+-> P2 Current State
+-> Modbus publication projection
+-> existing breaker Energy FLOAT32 registers
+```
+
+Modbus never performs its own integration.
+
+The sidecar does not infer energy from historical RAW.
+
+The hardening therefore removes restart/retention dependency without changing the customer meaning of "current accumulated Site Mapper Energy".
+
+### 13.9 Base QDF Total Energy
+
+The current base sidecar recomputes Total Energy by summing all 96 breaker Energy slots only when all 96 are present and fresh enough under the sidecar's current freshness contract.
+
+P9 preserves that contract:
+
+```text
+QDF total Energy
+= SUM(unique 96 canonical breaker lifetime Energy values)
+```
+
+when the complete required breaker set is available under the existing publication/freshness rules.
+
+P1/P2 make those breaker lifetime values durable; they do not create a second totalizer inside Modbus.
+
+The QDF total Energy register remains at offset 774.
+
+### 13.10 SNMP / Eltek extension Total Energy
+
+The current v1.3 extension publishes `TOTAL_ENERGY` at offset 1069 per Unit ID.
+
+Its semantic source is Site Mapper's durable SNMP-derived energy, not a raw SNMP energy passthrough.
+
+P1 hardening may replace/normalize the internal durable accumulator implementation, but the wire semantic remains:
+
+```text
+accepted SNMP V/I
+-> Site Mapper power/energy authority
+-> durable canonical feed/QDF energy
+-> TOTAL_ENERGY
+-> kWh FLOAT32 wire representation
+```
+
+No source device raw EP field is promoted implicitly by P9.
+
+### 13.11 Extension totals cannot overwrite base totals
+
+The existing v1.3 manifest sets:
+
+`legacyTotalMirror = false`
+
+for governed TOTAL_* extension points.
+
+P9 preserves this isolation.
+
+Therefore:
+
+```text
+base total block 768..775
+!=
+extension TOTAL_* 1054+
+```
+
+The extension cannot silently overwrite client circuit 00 values.
+
+### 13.12 Current State replaces historical reconstruction
+
+P2 changes the internal source of current operational truth.
+
+Target:
+
+```text
+P2 Durable Current State
+        |
+        v
+Site Mapper projection
+        |
+        v
+Modbus sidecar ephemeral latest image
+        |
+        v
+Metasys FC04
+```
+
+The Modbus sidecar remains isolated from direct Timescale/Mongo queries.
+
+P6 RAW deletion therefore must have zero effect on a Modbus read.
+
+The extension projection paths that currently use `queryLatestEntities()` must migrate to the P2 Durable Current State backing source established by P2; their public/wire output does not change.
+
+### 13.13 Sidecar restart / rehydration gap
+
+The current base bridge endpoint `/internal/accepted-breaker` is a LIVE-ingest path.
+
+Current `ModbusLatestState.apply()` rejects a breaker sample whose `receivedAt` differs from current bridge time by more than 60 seconds.
+
+Therefore P2 restart hydration cannot safely be implemented by replaying an old durable Current State sample through the existing LIVE endpoint with a falsified current timestamp.
+
+P9 requires an explicit **rehydration/snapshot path** whose behavior is:
+
+- authenticated/private only;
+- accepts P2 canonical current snapshot;
+- preserves original observation/receive timestamps;
+- does not make old data appear fresh;
+- initializes the ephemeral Modbus image after sidecar/app restart;
+- lets existing stale/missing policy determine what Metasys reads;
+- never advances P1 energy;
+- never writes historical RAW.
+
+Exact internal endpoint/polling mechanism is implementation detail.
+
+The wire FC04 interface is unchanged.
+
+### 13.14 Freshness remains real
+
+Hardening cannot make persistence recovery look like a new field observation.
+
+Example:
+
+```text
+last physical observation = 10:00
+restart                   = 10:30
+```
+
+After hydration the observation remains 10:00.
+
+If existing freshness thresholds classify it stale/unavailable, Modbus must continue to behave accordingly.
+
+Restart is not a freshness reset.
+
+### 13.15 Base missing/stale behavior
+
+Current base behavior is controlled by `MODBUS_MISSING_POLICY`.
+
+Existing options:
+
+**zero** — current default
+
+- missing/stale requested base values read as 0;
+- unavailable zero is indistinguishable from a legitimate physical zero.
+
+**exception**
+
+- if any register in the requested FC04 block is missing/stale, the entire request returns Modbus exception 04.
+
+P9 does not change the default policy.
+
+P1/P2 quality improvements remain internal unless an existing governed quality point already exposes them.
+
+No hardening code may silently switch a commissioned customer from `zero` to `exception`.
+
+### 13.16 FC04 exception behavior
+
+The current server behavior remains:
+
+- function code other than FC04 -> illegal function exception;
+- malformed FC04 -> illegal data value/format behavior according to current bridge;
+- out-of-range/unknown address -> illegal address exception;
+- unavailable requested base value under `exception` policy -> exception 04.
+
+The hardening introduces no write function codes.
+
+Metasys remains read-only.
+
+### 13.17 Extension quality/freshness behavior
+
+Governed extension signals carry explicit quality.
+
+The registry:
+
+- computes STALE when a previously VALID signal exceeds its `staleMs`;
+- rejects older observations under the same authority registry version;
+- rejects lower authority-registry versions;
+- validates engineering unit;
+- marks non-finite/FLOAT32-overflow values INVALID;
+- returns the configured quality code at the adjacent quality register.
+
+P9 preserves those rules.
+
+P2 hydration must not bypass them.
+
+### 13.18 FLOAT32 boundary
+
+P1/P2/P3 canonical values may use Float64/NUMERIC precision.
+
+Before publication:
+
+```text
+canonical high precision
+-> validate finite
+-> validate representable in FLOAT32
+-> encode FLOAT32
+-> high-word-first registers
+```
+
+FLOAT32 is a transport representation only.
+
+It is never written back as P1 lifetime authority.
+
+Long-running lifetime counters will eventually have coarser FLOAT32 resolution as magnitude grows. P9 accepts this as part of the frozen wire representation; it does not solve it by changing existing addresses or units.
+
+If field requirements later demand finer long-term Energy resolution, the solution must be an additive/versioned Modbus extension or separately approved contract change.
+
+### 13.19 Calibration behavior
+
+Existing CAL-01 wire behavior remains:
+
+```text
+raw current
+-> Site Mapper calibration
+-> effective current
+-> derived power/energy
+-> Modbus
+```
+
+The sidecar never applies a second calibration factor.
+
+Calibration metadata/version is not encoded into the existing V/A/kW/kWh registers.
+
+A calibration boundary affects future canonical measurements according to P1; it does not trigger replay of old history into Modbus.
+
+### 13.20 Source-to-Unit-ID stability
+
+`MODBUS_SOURCE_UNITS_JSON` remains explicit configuration.
+
+The hardening must not derive Unit ID from:
+
+- current topology;
+- panel position;
+- MQTT topic ordering;
+- source discovery order;
+- database row order.
+
+For the customer contract, the approved QDF identity mapping remains 1/2/3.
+
+Changing physical source hardware may require updating the approved source-to-unit mapping while preserving the customer's Unit ID identity; that change is operationally controlled and audited.
+
+### 13.21 Point-layout normalization
+
+The sidecar receives canonical breaker positions after Site Mapper resolves the real Acrel field format.
+
+Supported internal layouts remain:
+
+- `blocks-2x48`;
+- `panels-4x24`.
+
+This internal layout choice may not change the customer register ordinal:
+
+```text
+01-A .. 48-A
+01-B .. 48-B
+```
+
+P1-P8 storage changes do not alter Acrel-to-client position normalization.
+
+### 13.22 Projection authority
+
+Metasys consumes Site Mapper projections, not raw protocol passthrough.
+
+Existing extension semantics remain:
+
+- rated current from commissioned configuration;
+- input A/B V/I from accepted SNMP observations;
+- input A/B power derived from coherent V/I;
+- QDF totals from canonical operational projections;
+- total Energy from durable Site Mapper energy;
+- communication status from canonical source/feed health;
+- alarm state/severity from canonical Alarm Engine occurrences.
+
+P9 does not allow P6/P7/P8 storage lifecycle to change those authorities.
+
+### 13.23 Registry pinning and customer contract
+
+The bridge's persisted registry is part of operational compatibility.
+
+Published points are immutable by current code.
+
+Hardening rollout must preserve the existing pinned customer registry path/identity.
+
+A new telemetry-storage release cannot reset the registry and republish different addresses under the same registry version.
+
+Any additive future point requires normal registry versioning and customer acceptance.
+
+### 13.24 Failure isolation
+
+The existing architectural rule remains:
+
+```text
+accepted telemetry
+├-> P1/P2/P3 persistence/state
+└-> optional Modbus projection
+```
+
+A Modbus sidecar failure must not reject otherwise valid MQTT/SNMP telemetry.
+
+A history/rollup/archive failure must not directly change a currently valid Modbus value.
+
+A P6 retention action must not restart/reinitialize the sidecar as part of normal cleanup.
+
+### 13.25 Retention independence test
+
+For the same commissioned breaker/QDF:
+
+1. capture current canonical P2 V/I/P/E;
+2. capture FC04 bytes/decoded values;
+3. retire one fully eligible RAW chunk under P6;
+4. capture canonical P2 V/I/P/E again without new telemetry;
+5. capture FC04 again using the same freshness-time reference;
+6. compare.
+
+Required:
+
+```text
+P1 lifetime unchanged
+P2 current state unchanged
+Modbus engineering values unchanged
+wire addresses unchanged
+wire encoding unchanged
+```
+
+Any difference caused solely by RAW retirement is a P9 failure.
+
+Natural stale transition caused by elapsed wall-clock time is not treated as a retention-induced value change and must be controlled for in the test.
+
+### 13.26 Restart compatibility test
+
+Test independently:
+
+**Site Mapper restart**
+
+- P2 reloads durable current state;
+- P1 reloads lifetime;
+- projection repopulates/rehydrates sidecar;
+- old timestamps remain old;
+- FC04 follows the same stale/missing contract.
+
+**Modbus sidecar restart**
+
+- sidecar starts empty;
+- private hydration/projection reconstructs it from P2;
+- no Timescale RAW query is required;
+- no Mongo telemetry query is required;
+- no energy reintegration occurs.
+
+**Timescale RAW retirement/restart**
+
+- has no effect on current wire state beyond normal freshness progression.
+
+### 13.27 Customer-wire regression artifact
+
+Before and after hardening, produce a deterministic customer-wire regression artifact containing at least:
+
+- Unit IDs;
+- point labels;
+- addresses;
+- data types;
+- register counts;
+- engineering units;
+- scaling;
+- word order;
+- function code;
+- reserved ranges;
+- extension quality slots/codes;
+- registry version/hash;
+- decoded sample tuples for representative breakers/totals.
+
+The artifact is diffed.
+
+For frozen points, expected diff is:
+
+`NONE`
+
+except for explicitly approved customer-contract corrections outside this hardening.
+
+### 13.28 P9 acceptance scenarios
+
+P9 is implementation-ready only if these scenarios have deterministic expected outcomes:
+
+1. **Breaker map:** all 96 breaker addresses remain identical.
+2. **Total map:** offsets 768/770/772/774 remain identical.
+3. **Unit IDs:** QDF-2/4/5 remain 1/2/3.
+4. **FC04:** remains the only customer read function.
+5. **Power:** internal W still publishes as kW.
+6. **Energy:** canonical lifetime publishes as kWh without Modbus-side integration.
+7. **FLOAT32:** high-word-first encoding remains byte-for-byte compatible for the same value.
+8. **Missing policy zero:** unavailable/stale base value remains zero.
+9. **Missing policy exception:** request remains exception 04 when applicable.
+10. **Extension registry:** published points remain immutable.
+11. **Quality codes:** 0..5 meanings remain unchanged.
+12. **Extension totals:** `legacyTotalMirror=false` prevents overwrite of base totals.
+13. **Calibration:** factor is applied once before Modbus.
+14. **P2 cutover:** extension `queryLatestEntities` backing source changes without wire change.
+15. **RAW deletion:** does not change current FC04 result.
+16. **Sidecar restart:** rehydrates from P2 without querying RAW history.
+17. **Stale restart:** old durable state does not become fresh because of restart.
+18. **Energy restart:** P1 lifetime does not reset and Modbus Energy does not return to zero due solely to process restart.
+19. **Float overflow:** non-representable value is rejected/invalid, not wrapped.
+20. **Source replacement:** approved source mapping preserves customer Unit ID.
+21. **QDF extension Total Energy:** continues to represent durable Site Mapper-derived SNMP energy.
+22. **Registry datatype discrepancy:** no silent FLOAT32/UINT16 mutation is released; workbook/runtime/docs are reconciled explicitly.
+23. **P6/P7/P8 operation:** archive, freeze and chunk drop have no direct Modbus side effects.
+24. **Wire artifact diff:** frozen customer map has zero unapproved changes.
+
+### 13.29 P9 frozen invariants
+
+1. P1-P8 are internal hardening; the commissioned Modbus wire surface is stable.
+2. Base offsets 0..775 are immutable.
+3. Governed extension begins at 1024 and is additive/versioned.
+4. Unit IDs, FC04, engineering units, scaling and word order do not change.
+5. FLOAT32 remains output representation only.
+6. Breaker Energy publishes P1 canonical lifetime; Modbus never integrates energy.
+7. Base QDF Total Energy remains the complete unique-breaker lifetime sum under existing freshness/completeness rules.
+8. Extension Total Energy remains durable Site Mapper-derived SNMP energy.
+9. P2 Durable Current State becomes the internal recovery source; RAW history is not a current-value dependency.
+10. Restart hydration preserves original timestamps and cannot fake freshness.
+11. Current base missing/stale policy is preserved unless separately commissioned.
+12. Existing extension quality codes/slots are preserved.
+13. Current calibration is applied once upstream of Modbus.
+14. Published registry points cannot be mutated by telemetry hardening.
+15. RAW retirement cannot change current Metasys values.
+16. Any customer workbook/runtime datatype discrepancy must be resolved explicitly before release, never silently inside this hardening.
 
 ## 14. P10 — Capacity model
 

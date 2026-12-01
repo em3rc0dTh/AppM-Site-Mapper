@@ -3977,26 +3977,688 @@ P7 is implementation-ready only if these scenarios have deterministic expected o
 15. COLD deletion/retention is a separate administrative contract, never the P6 RAW cleanup loop.
 16. Archive capacity/cost must be planned separately; COLD does not eliminate long-term storage growth.
 
-## 12. P8 — Timescale lifecycle safety
+## 12. P8 — Timescale Lifecycle Safety
 
-A historical bucket/chunk moves conceptually through:
+**P8 status:** planned/frozen for implementation design. No continuous aggregate, refresh policy, retention policy, chunk drop or schema change is authorized by this section alone.
 
-`OPEN -> FINALIZED -> ARCHIVED(optional) -> FROZEN -> RAW_DROPPED`
+P8 defines how Site Mapper uses TimescaleDB without allowing background refresh, retention or chunk lifecycle behavior to invalidate P1-P7 guarantees after RAW has been retired.
 
-A FROZEN period must not be automatically refreshed from deleted RAW in a way that destroys its materialized history.
+### 12.1 Existing Timescale baseline
 
-Destructive lifecycle actions require an audit ledger including:
+Current `main` uses Timescale hypertables for:
 
-- chunk/range;
-- rows;
-- bytes;
-- rollup references;
-- archive reference/checksum;
-- reason;
-- disk before;
-- disk after;
+- `telemetry_samples` on `observed_at`;
+- `telemetry_entity_samples` on `received_at`;
+- `industrial_observations` on `observed_at`.
+
+No automatic RAW retention policy exists today for these telemetry datasets.
+
+No P3 HOURLY/DAILY/MONTHLY continuous aggregate lifecycle exists yet.
+
+Therefore BUILD must add lifecycle semantics explicitly; it must not assume Timescale's defaults already match the Site Mapper contract.
+
+### 12.2 Timescale hazard being controlled
+
+Timescale continuous aggregates can preserve summarized historical data after RAW is removed **only if their refresh windows no longer overlap the deleted RAW period**.
+
+If a continuous aggregate is refreshed over a range whose underlying RAW was deleted, the aggregate can be recomputed to reflect that deletion and the previously retained summary can disappear.
+
+Therefore Site Mapper must never treat a materialized aggregate row as permanently safe merely because it existed before `drop_chunks`.
+
+The refresh boundary itself is part of the data-retention safety contract.
+
+### 12.3 Canonical lifecycle states
+
+Historical rollup/range lifecycle is:
+
+```text
+OPEN
+  -> FINALIZED
+  -> VERIFIED
+  -> FROZEN
+  -> ARCHIVED(optional)
+  -> RAW_RETIREMENT_READY
+  -> RAW_DROPPED
+```
+
+These are Site Mapper lifecycle states, not inferred only from Timescale job state.
+
+**OPEN**
+
+- current/recent bucket;
+- normal ingest and permitted late evidence may still change it;
+- automatic refresh is allowed.
+
+**FINALIZED**
+
+- lateness window closed;
+- no normal ingestion should mutate the historical bucket;
+- rollup refresh/recompute may still occur for controlled verification.
+
+**VERIFIED**
+
+- P3/P5 reconciliation passed;
+- statistics/energy/topology/provenance checks passed;
+- downstream DAILY/MONTHLY state is consistent.
+
+**FROZEN**
+
+- canonical permanent content/revision is sealed;
+- automatic refresh may no longer target this range;
+- any future correction requires explicit reconciliation/versioned revision.
+
+**ARCHIVED(optional)**
+
+- P7 archive requirement satisfied for the cohort when applicable.
+
+**RAW_RETIREMENT_READY**
+
+- all P6 semantic, archive and chunk-safety gates pass.
+
+**RAW_DROPPED**
+
+- source RAW chunk no longer exists online;
+- P3 permanent rollups remain authoritative.
+
+### 12.4 Lifecycle is range-aware
+
+Lifecycle is tracked by exact UTC range and canonical dataset/provenance family.
+
+It is not enough to store:
+
+`hour = FROZEN`
+
+without knowing which dataset/identity/provenance revision it refers to.
+
+Logical lifecycle key includes at least:
+
+- source dataset;
+- rollup dataset/resolution;
+- UTC `[from,to)`;
+- canonical/provenance family;
+- revision/schema version.
+
+This allows one physical time range to be FROZEN for one dataset while remaining OPEN/PARTIAL for another.
+
+### 12.5 RAW chunk eligibility vs rollup bucket eligibility
+
+Timescale drops RAW by complete chunk, while P3 lifecycle is defined by logical buckets/ranges.
+
+Therefore a RAW chunk is retirement-ready only if **every logical period and every required provenance family contained in the chunk** is already safe.
+
+Conceptually:
+
+```text
+RAW chunk: 00:00 ---------------- 06:00
+
+00-01 FROZEN
+01-02 FROZEN
+02-03 FROZEN
+03-04 FROZEN
+04-05 OPEN
+05-06 OPEN
+
+=> whole RAW chunk PROTECTED
+```
+
+No row-level deletion is used to bypass this mismatch.
+
+### 12.6 Continuous aggregates are implementation mechanism, not authority
+
+P3 permanent rollup semantics are the contract.
+
+Timescale continuous aggregates may be used to implement some rollups if they can satisfy:
+
+- mergeable statistical state;
+- historical topology/provenance segmentation;
+- energy boundary splitting;
+- lifecycle freeze;
+- revision/audit requirements;
+- safe refresh exclusion after RAW deletion.
+
+If native continuous aggregates cannot safely model one required contract, ordinary permanent PostgreSQL/Timescale rollup tables populated by controlled jobs are acceptable and preferred over weakening the semantics.
+
+P8 does **not** mandate continuous aggregates for every P3 tier.
+
+### 12.7 Preferred split: mutable recent vs immutable old
+
+Implementation should maintain two conceptual regions:
+
+```text
+RECENT / MUTABLE
+  OPEN + FINALIZED
+  eligible for automatic refresh
+
+OLD / IMMUTABLE
+  VERIFIED + FROZEN + RAW_DROPPED
+  excluded from automatic refresh
+```
+
+The refresh frontier moves forward over time.
+
+It never moves backward automatically across FROZEN history.
+
+### 12.8 Automatic refresh window rule
+
+For every continuous aggregate policy:
+
+`refresh_window_start > oldest RAW-retired boundary`
+
+or, equivalently, the automatic refresh range must never overlap any RAW-DROPPED period.
+
+The exact offset values are deployment/lateness outputs, but policy relationships are mandatory.
+
+If:
+
+```text
+RAW retention boundary = now - R
+automatic refresh start = now - F
+```
+
+then Site Mapper requires the refresh window to remain strictly within RAW that still exists and is mutable.
+
+No open-ended `start_offset = NULL` is allowed on a production continuous aggregate whose historical RAW is intentionally retired while its aggregate must survive.
+
+### 12.9 No open-ended destructive refresh
+
+The following is prohibited on permanent production rollups after retention activation:
+
+- open-ended automatic refresh to the beginning of time;
+- open-ended manual refresh over RAW-DROPPED history;
+- "refresh everything" maintenance scripts;
+- rebuild jobs that do not first check lifecycle/RAW availability.
+
+A manual refresh request must specify a bounded range.
+
+The system validates that the complete requested range is refresh-eligible before executing it.
+
+### 12.10 Refresh eligibility
+
+A rollup range may be refreshed automatically/manually only when:
+
+- lifecycle is OPEN or explicitly FINALIZED-but-not-FROZEN;
+- source RAW still exists for the full required range;
+- no P7/P6 retirement operation currently owns the range;
+- required neighboring interval context exists for energy boundary calculations;
+- no reconciliation lock blocks mutation.
+
+FROZEN or RAW_DROPPED ranges fail refresh eligibility.
+
+### 12.11 Freeze barrier
+
+The transition:
+
+`VERIFIED -> FROZEN`
+
+creates a durable **freeze barrier**.
+
+The barrier records:
+
+- range;
+- rollup revision;
+- verification checksum/digest where practical;
+- source RAW watermark;
+- schema version;
+- calibration/authority/topology provenance versions;
+- downstream DAILY/MONTHLY reconciliation status;
+- frozen_at.
+
+After the barrier:
+
+- automatic refresh excludes the range;
+- normal ingest cannot mutate it;
+- P6 may use it as permanent evidence;
+- revision requires explicit unfreeze/reconciliation workflow.
+
+### 12.12 Freeze ordering relative to archive/drop
+
+Required order:
+
+```text
+FINALIZE
+-> VERIFY
+-> FREEZE
+-> ARCHIVE if REQUIRED
+-> mark RAW_RETIREMENT_READY
+-> DROP RAW
+```
+
+Archive must read a stable FROZEN cohort.
+
+RAW cannot be dropped before FROZEN.
+
+FROZEN does not imply RAW is already deleted.
+
+### 12.13 Energy neighbor dependency
+
+P3 energy intervals may cross hour boundaries.
+
+Therefore freezing/dropping one bucket must account for the boundary interval linking it with the next bucket.
+
+The rollup builder must materialize/split that interval deterministically before either neighboring RAW range becomes unavailable.
+
+A bucket is not fully VERIFIED merely because all observations strictly inside its `[from,to)` range were processed; required adjacent anchor evidence for boundary energy must also have been resolved.
+
+Once energy delta pieces are materialized into both buckets, old RAW anchors are no longer required for that boundary.
+
+### 12.14 Current incomplete bucket
+
+The newest incomplete bucket remains OPEN.
+
+Automatic materialization should normally exclude the current incomplete bucket from permanent materialization/finalization because it is still receiving writes.
+
+P4 may serve recent RAW directly or merge an OPEN rollup for current charts.
+
+Site Mapper must not mark an incomplete UTC hour/day/month FROZEN merely because a scheduler ran.
+
+### 12.15 Late-arrival window
+
+Each source/profile has a configured lateness allowance.
+
+A bucket remains OPEN until:
+
+`bucket_end + allowed_lateness`
+
+has passed and required source/provenance evidence has settled.
+
+After that it may move to FINALIZED.
+
+Exact lateness is source-specific/deployment-specific.
+
+No universal "5 minutes late is always safe" constant is frozen here.
+
+### 12.16 FINALIZED is not FROZEN
+
+FINALIZED means normal lateness is closed.
+
+It may still need:
+
+- P5 reconciliation;
+- QDF certified cross-feed validation;
+- DAILY/MONTHLY composition;
+- archive preparation;
+- integrity verification.
+
+Only FROZEN is the permanent no-normal-refresh boundary.
+
+This separation is intentional.
+
+### 12.17 DAILY and MONTHLY dependencies
+
+A DAILY bucket may be finalized/frozen only after all required HOURLY contributors are VERIFIED/FROZEN or explicitly represented by known-gap/no-data evidence.
+
+A MONTHLY bucket may be finalized/frozen only after all required DAILY contributors are VERIFIED/FROZEN.
+
+A parent rollup cannot become more authoritative than unresolved children.
+
+If a child is later revised through explicit reconciliation, dependent parent revisions must be rebuilt/versioned before they can be FROZEN again.
+
+### 12.18 Rollup revision model
+
+FROZEN history is immutable by normal jobs but correctable through explicit revision.
+
+Revision flow:
+
+```text
+FROZEN revision N
+-> RECONCILIATION_REQUESTED
+-> controlled source/evidence review
+-> build revision N+1
+-> verify descendants/parents
+-> freeze revision N+1
+-> mark N superseded
+```
+
+Revision N remains auditable.
+
+No in-place silent overwrite of certified historical truth.
+
+If RAW was already dropped, a revision may use:
+
+- P7 COLD evidence;
+- retained permanent lower-tier data;
+- explicit operator evidence;
+
+but the source limitations must be recorded.
+
+### 12.19 Continuous-aggregate policy change safety
+
+Any deployment/change that modifies:
+
+- refresh `start_offset`;
+- refresh `end_offset`;
+- schedule interval;
+- RAW retention horizon;
+- chunk interval;
+- compression policy;
+- continuous aggregate definition;
+
+must run a lifecycle compatibility check first.
+
+The check proves that the new refresh window cannot overlap RAW-DROPPED ranges whose permanent aggregate must survive.
+
+A configuration change that would violate the freeze barrier is rejected.
+
+### 12.20 Retention policy stance
+
+P6 Storage Guardian remains the authoritative destructive controller.
+
+P8 therefore prefers **no independent Timescale automatic RAW retention policy** for Guardian-managed datasets.
+
+Reason:
+
+an autonomous age-based `add_retention_policy` could drop a chunk without checking:
+
+- P1;
+- P2;
+- P3;
+- P4;
+- P5;
+- P7;
+- manual holds;
+- filesystem pressure.
+
+If Timescale native retention is ever used, it must be only as an implementation mechanism behind equivalent Guardian-approved eligibility gates, not as an independent scheduler.
+
+Default Site Mapper contract:
+
+`Guardian owns RAW drop authorization.`
+
+### 12.21 Compression policy
+
+Timescale compression may be used for RAW or rollups, but compression is not retention.
+
+Compressed RAW remains RAW and remains subject to P6/P8 eligibility.
+
+Compression/decompression operations must not:
+
+- modify P1/P2 state;
+- alter rollup semantics;
+- reopen FROZEN history;
+- consume unsafe temporary space under storage pressure.
+
+P10 capacity modeling uses measured compressed sizes when compression is enabled.
+
+### 12.22 Schema migrations
+
+Schema changes affecting RAW/rollups require explicit lifecycle handling.
+
+Rules:
+
+- schema migration must not silently invalidate FROZEN rollup semantics;
+- old frozen rows retain their schema/version;
+- new schema version is additive/versioned where semantics change;
+- migration code knows how P4 reads multiple historical schema versions;
+- destructive "rewrite all history" is not the default migration strategy.
+
+If physical column addition is backward-compatible, older frozen rows may naturally carry null/not-applicable values.
+
+Semantic changes require a new rollup schema/contract version.
+
+### 12.23 Hypertable/chunk metadata inventory
+
+Guardian/P8 need runtime access to authoritative Timescale metadata such as:
+
+- hypertables;
+- chunks;
+- chunk time ranges;
+- compressed/uncompressed state;
+- approximate sizes;
+- continuous aggregate definitions;
+- refresh policies/jobs;
+- job status/failures.
+
+Exact catalog views/APIs are implementation details and must be validated against the deployed Timescale version.
+
+Site Mapper does not hard-code internal Timescale catalog table names when supported information views/APIs exist.
+
+### 12.24 Job health
+
+Timescale background job health is part of historical readiness.
+
+Monitor at least:
+
+- refresh job last success;
+- consecutive failures;
+- next run;
+- runtime duration;
+- refresh lag;
+- affected aggregate;
+- compression job health when used.
+
+A range cannot be promoted to VERIFIED/FROZEN based on a rollup whose refresh job is failing or behind the required watermark.
+
+### 12.25 Failed refresh behavior
+
+If automatic rollup refresh fails:
+
+- keep source RAW;
+- do not advance lifecycle watermark;
+- mark range not retirement-ready;
+- alarm when lag exceeds operational tolerance.
+
+Storage Guardian sees the missing FROZEN watermark and therefore cannot retire the source chunk.
+
+This makes rollup failure safe by default.
+
+### 12.26 Drop transaction ordering
+
+Before `drop_chunks` or equivalent exact chunk retirement:
+
+1. acquire Guardian destructive leadership;
+2. acquire/verify range lifecycle lock;
+3. verify chunk identity/range still matches the approved intent;
+4. verify all rollup freeze barriers;
+5. verify refresh policies no longer cover the chunk range;
+6. verify REQUIRED archive state;
+7. write P6 retirement INTENT;
+8. execute chunk drop;
+9. verify chunk absence;
+10. verify frozen rollups remain present/queryable;
+11. write retirement RESULT.
+
+The system must not modify refresh boundaries **after** dropping the chunk as a repair step.
+
+Refresh exclusion is a prerequisite.
+
+### 12.27 Post-drop anti-refresh guarantee
+
+After RAW_DROPPED, the system continuously guarantees:
+
+- no automatic refresh policy overlaps the dropped range;
+- no normal manual refresh accepts the dropped range;
+- no backfill job treats the dropped range as mutable;
+- P4 reads the frozen permanent tier;
+- P6 audit and freeze metadata remain available.
+
+A periodic lifecycle auditor may compare:
+
+`RAW_DROPPED ranges vs active refresh windows`
+
+and alarm/pause Guardian if overlap is detected.
+
+### 12.28 Policy drift detection
+
+Operational drift can happen after upgrades/manual DBA changes.
+
+P8 requires a policy auditor that detects at least:
+
+- new/changed retention policies;
+- new/changed refresh policies;
+- unexpected continuous aggregate definition changes;
+- unexpected chunk-interval changes;
+- disabled/failing jobs;
+- refresh windows overlapping FROZEN/RAW_DROPPED history;
+- unknown hypertables entering destructive policy scope.
+
+Policy drift does not automatically "fix" production destructively.
+
+It:
+
+- marks lifecycle safety DEGRADED;
+- pauses P6 ACTIVE retirement;
+- raises operator alarm;
+- requires reviewed reconciliation/config correction.
+
+### 12.29 Database restore / disaster recovery interaction
+
+After PostgreSQL/Timescale restore from backup:
+
+- do not assume lifecycle watermarks still match physical chunks/aggregates;
+- run lifecycle reconciliation;
+- compare P5/P6/P7 catalogs with actual Timescale state;
+- re-establish refresh frontier;
+- verify P1/P2 state;
+- leave P6 in OBSERVE until consistency passes.
+
+A database restore may resurrect RAW chunks previously dropped or restore an older policy configuration.
+
+Guardian cannot become ACTIVE until physical and logical lifecycle state agree again.
+
+### 12.30 Version pinning and upgrade gate
+
+The current compose uses:
+
+`timescale/timescaledb:latest-pg16`
+
+For production retention lifecycle this is too weak as a reproducibility contract.
+
+Before BUILD/production activation, P8 requires:
+
+- pin an approved Timescale image/version;
+- record PostgreSQL + Timescale extension version;
+- validate lifecycle/continuous aggregate behavior against that exact version;
+- run retention/refresh UAT before upgrade;
+- upgrade intentionally, not by automatically pulling a new `latest` image.
+
+An upgrade may change operational behavior even when SQL remains syntactically compatible.
+
+### 12.31 Real-time aggregate behavior
+
+If Timescale real-time continuous aggregate behavior is used, it is only a query optimization for recent mutable periods.
+
+It does not change the freeze/retention contract.
+
+P4 still declares actual effective resolution and source tier.
+
+FROZEN old history never depends on querying deleted RAW through a real-time aggregate feature.
+
+### 12.32 Chunk interval planning
+
+Because P6 cannot drop a partially protected chunk, chunk interval affects reclaim responsiveness.
+
+P10 should choose/validate chunk intervals so:
+
+- chunks are not so large that a small protected tail blocks excessive old RAW;
+- chunks are not so tiny that metadata/management overhead becomes unreasonable;
+- interval aligns reasonably with expected RAW retention and ingestion volume.
+
+P8 does not freeze a universal chunk interval.
+
+Existing chunks are discovered and respected as they are.
+
+### 12.33 Industrial observations
+
+`industrial_observations` remains outside destructive lifecycle because its current schema explicitly states no automatic deletion policy.
+
+P8 may inventory its chunks/jobs for capacity awareness.
+
+It may not:
+
+- add retention;
+- freeze/drop its RAW;
+- create a replacement lifecycle;
+
+until a separate contract defines its permanent historical representation and consumer dependencies.
+
+### 12.34 Lifecycle audit ledger
+
+Every lifecycle transition records at least:
+
+- dataset/range/provenance;
+- previous state;
+- new state;
+- rollup revision;
+- source RAW watermark;
+- verification reference;
+- refresh-policy version;
+- archive reference if any;
+- actor/job;
 - timestamp;
-- result/error.
+- reason;
+- error/exception.
+
+This ledger is permanent.
+
+No transition to FROZEN or RAW_DROPPED exists only as an implicit inference from "rows happen to be present/absent".
+
+### 12.35 Lifecycle safety diagnostics
+
+Operations must expose:
+
+- current refresh frontier;
+- oldest OPEN range;
+- oldest FINALIZED-not-verified range;
+- oldest VERIFIED-not-frozen range;
+- newest FROZEN range;
+- RAW-retired frontier;
+- active refresh policy windows;
+- refresh lag;
+- failed Timescale jobs;
+- policy drift status;
+- chunk count/size by protected/eligible state;
+- lifecycle safety state: `HEALTHY | DEGRADED | BLOCKED`.
+
+### 12.36 P8 acceptance scenarios
+
+P8 is implementation-ready only if these scenarios have deterministic expected outcomes:
+
+1. **OPEN hour:** automatic refresh may update it; RAW protected.
+2. **FINALIZED hour:** controlled refresh allowed; RAW still protected.
+3. **VERIFIED hour:** cannot retire RAW until freeze barrier is committed.
+4. **FROZEN hour:** normal automatic/manual refresh cannot target it.
+5. **RAW dropped:** subsequent scheduler run does not remove frozen aggregate history.
+6. **Open-ended refresh configured accidentally:** policy auditor flags DEGRADED and P6 pauses.
+7. **Manual refresh over dropped range:** rejected by Site Mapper lifecycle guard.
+8. **Chunk spans OPEN + FROZEN:** chunk remains protected.
+9. **Daily dependency incomplete:** daily cannot freeze.
+10. **Monthly dependency incomplete:** monthly cannot freeze.
+11. **Energy interval crosses boundary:** both bucket pieces are materialized before older RAW retirement.
+12. **Late data before freeze:** permitted according to lateness profile and recomputed.
+13. **Late data after freeze:** explicit reconciliation/revision required.
+14. **Refresh job failure:** watermark stops; RAW remains.
+15. **Policy change expands refresh into dropped history:** rejected/flagged before activation.
+16. **Guardian drop:** refresh exclusion verified before destructive SQL.
+17. **Post-drop probe:** frozen rollup remains queryable.
+18. **Compression:** does not make RAW retirement-ready automatically.
+19. **Schema version change:** frozen old semantics remain readable/versioned.
+20. **DB restore:** P6 returns to OBSERVE until lifecycle reconciliation passes.
+21. **Timescale upgrade:** production image is pinned and lifecycle UAT passes before rollout.
+22. **Unknown hypertable/industrial observations:** no destructive retention is applied.
+23. **Policy drift:** P6 ACTIVE is paused rather than auto-deleting/fixing.
+24. **Revision after freeze:** old revision remains auditable and new revision follows explicit reconciliation.
+25. **Repeated scheduler runs:** FROZEN/RAW_DROPPED periods remain stable.
+
+### 12.37 P8 frozen invariants
+
+1. Site Mapper lifecycle state is explicit and authoritative; Timescale job state alone is insufficient.
+2. Permanent rollup semantics are the contract; continuous aggregates are optional implementation machinery.
+3. FROZEN ranges are excluded from all normal automatic refresh.
+4. RAW_DROPPED ranges are never refreshed from missing RAW.
+5. Open-ended refresh policies are prohibited where historical aggregates must survive RAW deletion.
+6. Refresh exclusion is established before RAW drop, never after.
+7. Guardian is the only normal authority for destructive RAW retirement.
+8. No independent age-only Timescale retention policy may bypass P1-P7 gates.
+9. Failed/lagging rollups block retirement safely.
+10. Chunk retirement is complete-chunk only.
+11. Boundary energy context is resolved before dependent RAW disappears.
+12. FINALIZED and FROZEN are distinct lifecycle states.
+13. DAILY/MONTHLY cannot outrun unresolved lower tiers.
+14. Frozen history changes only through explicit versioned reconciliation.
+15. Policy drift or lifecycle uncertainty pauses destructive retention.
+16. Database restore/upgrade requires lifecycle reconciliation before ACTIVE retention resumes.
+17. Production Timescale version must be pinned and certified; `latest-pg16` is not an acceptable final production lifecycle contract.
+18. `industrial_observations` remains protected until its own retention/replacement contract exists.
 
 ## 13. P9 — Modbus / Metasys compatibility
 

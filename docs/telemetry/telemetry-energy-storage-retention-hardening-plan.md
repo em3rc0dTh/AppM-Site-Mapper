@@ -1904,27 +1904,646 @@ P4 is implementation-ready only if these scenarios have deterministic expected o
 15. COLD archive is never an implicit normal-query dependency.
 16. A query before and after eligible RAW retirement is semantically equivalent at the permanent supported resolution.
 
-## 9. P5 — Backfill and migration
+## 9. P5 — Backfill and Migration
 
-Before destructive retention is enabled:
+**P5 status:** planned/frozen for implementation design. No code or schema change is authorized by this section alone.
 
-1. inventory all existing RAW/history sources;
-2. derive hourly history from retained RAW;
-3. derive daily from canonical hourly;
-4. derive monthly from canonical daily/hourly;
-5. initialize lifetime state from approved existing Site Mapper-derived sources;
-6. reconcile totals across levels;
-7. record rejected/unrecoverable periods;
-8. freeze an initial historical watermark.
+P5 defines how an existing Site Mapper installation is moved from the current RAW/history-dependent telemetry model to the P1/P2/P3/P4 model without deleting, rewriting or silently reinterpreting existing evidence.
 
-Validation examples:
+The migration is **additive, resumable, idempotent, shadow-validated and non-destructive**.
 
-- sum(hourly energy delta) ~= daily energy;
-- sum(daily energy) ~= monthly energy;
-- V/I/P min/max bounds remain consistent through rollups;
-- historical breaker membership remains attached to the correct parent at that time.
+### 9.1 Existing evidence sources
 
-No RAW is deleted during backfill.
+Current `main` contains multiple telemetry/evidence stores with different semantics. They must not be treated as interchangeable.
+
+**`telemetry_samples`**
+
+- Timescale hypertable;
+- normalized breaker-level V/I/P/E numeric rows;
+- historical shelf/frame/panel/breaker/raw-point identifiers;
+- message ID when present;
+- calibrated effective current plus raw current/factor/version for rows written after calibration support was introduced;
+- numeric `energy_kwh` does **not** itself retain the `origin/formula` provenance tag.
+
+**`telemetry_entity_samples`**
+
+- Timescale hypertable containing complete `TelemetrySample` JSON;
+- retains target/source/binding identity;
+- can retain derived metric metadata such as:
+  - `origin=DERIVED`;
+  - `formula=TRAPEZOIDAL_DC_POWER`;
+  - `temporalScope=SITE_MAPPER_ACCUMULATED`;
+- therefore is an important provenance source when certifying legacy BFDB lifetime baselines.
+
+**SNMP durability state**
+
+- `snmp_source_progress`;
+- `snmp_ingest_batches`;
+- `snmp_feed_energy_state`.
+
+These ordinary PostgreSQL tables already provide monotonic batch evidence and a durable SNMP feed accumulator.
+
+**`industrial_observations`**
+
+- append-only Timescale industrial signal evidence;
+- separate industrial/RFP projection history;
+- currently has no automatic deletion policy.
+
+**Mongo/topology/bindings**
+
+- current topology and binding authority;
+- not a substitute for historical topology already captured in telemetry evidence.
+
+P5 inventories all of these before choosing a backfill source for each target contract.
+
+### 9.2 Historical evidence is not silently corrected
+
+Backfill must reproduce and explain what Site Mapper historically accepted.
+
+It must **not**:
+
+- apply today's calibration factor retroactively to old observations;
+- replace historical source identity with today's source;
+- use today's topology to rewrite old panel/frame membership;
+- convert raw device `P/EP` into canonical power/energy merely because the values exist;
+- assume every old numeric `energy_kwh` was certified Site Mapper-derived;
+- hide legacy accumulator resets by pretending the old counter was monotonic;
+- fill data gaps with zero or interpolation beyond the certified integration rules.
+
+Where old evidence is insufficient to prove a semantic claim, the migration marks that period/identity as legacy-partial/unreconciled instead of inventing certainty.
+
+### 9.3 Migration run identity and control ledger
+
+Every migration execution has a durable `migration_run_id`.
+
+Logical run metadata includes:
+
+- migration/schema version;
+- started/completed timestamps;
+- code/release identifier;
+- source inventory snapshot;
+- cutover watermark `T0`;
+- per-dataset/per-identity cursor;
+- rows scanned;
+- rows accepted;
+- rows rejected;
+- source/target checksums or deterministic digests where practical;
+- reconciliation status;
+- error/retry history;
+- operator/automation identity;
+- final certification status.
+
+A rerun resumes from recorded checkpoints and must not duplicate Current State, energy deltas or rollups.
+
+### 9.4 Cutover watermark T0
+
+Before historical backfill begins, establish one durable UTC cutover watermark:
+
+`T0`
+
+The migration divides time into:
+
+```text
+historical backfill domain       live/new-model domain
+[oldest retained evidence, T0)   [T0, +infinity)
+```
+
+At/after `T0`, accepted telemetry is projected to the new P1/P2/P3 structures in SHADOW/dual-write mode while legacy paths continue operating.
+
+Backfill processes only evidence strictly before `T0`.
+
+This prevents a moving historical target and makes overlap/reconciliation deterministic.
+
+### 9.5 Migration operating modes
+
+The implementation uses staged modes:
+
+```text
+LEGACY_ONLY
+-> DUAL_WRITE_SHADOW
+-> NEW_READ_SHADOW
+-> NEW_READ_PRIMARY
+-> RETENTION_ELIGIBLE
+```
+
+**LEGACY_ONLY**
+
+Current production behavior before hardening deployment.
+
+**DUAL_WRITE_SHADOW**
+
+Existing writes continue. New Current State, Energy State and rollup structures are also populated, but current public reads remain legacy.
+
+**NEW_READ_SHADOW**
+
+Both old and new query paths execute for selected requests/ranges; differences are recorded. Legacy remains user-facing.
+
+**NEW_READ_PRIMARY**
+
+P2/P4 become primary read paths. Legacy historical storage remains intact and available for rollback.
+
+**RETENTION_ELIGIBLE**
+
+Only after migration/UAT certification may P6/P7/P8 permit destructive RAW retirement.
+
+Entering NEW_READ_PRIMARY does not itself delete anything.
+
+### 9.6 Phase M0 — Preflight inventory
+
+Before schema population:
+
+1. enumerate Timescale/PostgreSQL telemetry tables and their time ranges;
+2. count rows/chunks per dataset;
+3. identify earliest/latest timestamp per source/target;
+4. inventory distinct source identities, breaker IDs, AccessPorts and bindings;
+5. inventory calibration versions/factors present in historical rows;
+6. inventory message-ID coverage and duplicate/conflict characteristics;
+7. inventory existing SNMP energy-state rows;
+8. identify historical gaps and suspicious timestamp discontinuities;
+9. identify monotonic decreases/resets in existing accumulated energy;
+10. identify periods whose provenance cannot prove Site Mapper-derived P/E;
+11. record disk usage before migration;
+12. estimate temporary headroom required for target tables/indexes/backfill.
+
+If available headroom is insufficient to hold both legacy RAW and the new permanent structures during migration, migration stops before writing target data. P5 never solves low disk by prematurely deleting source evidence.
+
+### 9.7 Phase M1 — Additive target structures
+
+Create the new target structures without replacing existing tables:
+
+- P1 canonical Energy State / epochs / reconciliation ledger;
+- P2 Durable Current State;
+- P3 HOURLY permanent rollups;
+- P3 DAILY permanent rollups;
+- P3 MONTHLY permanent rollups;
+- rollup lifecycle/watermark metadata;
+- migration/reconciliation ledgers;
+- optional contract-specific certified QDF aggregate rollups.
+
+No existing column/table is dropped or repurposed.
+
+Existing APIs continue using their current source during this phase.
+
+### 9.8 Phase M2 — Enable dual-write for new data
+
+At `T0`:
+
+- legacy RAW/history writes continue;
+- P1 canonical energy progression is written in shadow;
+- P2 Current State is written in shadow;
+- current/open P3 hourly state is maintained;
+- migration metadata records `T0`.
+
+New writes use the P0/P1/P2 semantics immediately.
+
+No historical row before `T0` is mutated to make it look as if the new semantics had always existed.
+
+This creates a clean semantic boundary:
+
+- pre-`T0`: legacy evidence reconstructed with explicit provenance;
+- post-`T0`: native hardening model.
+
+### 9.9 Phase M3 — Canonical identity map
+
+Before backfilling values, resolve a deterministic historical identity map.
+
+For each evidence stream, establish:
+
+- canonical breaker/circuit/AccessPort identity;
+- source identity;
+- source point/raw point;
+- target binding where provable;
+- historical device/shelf/frame/panel membership captured in the row/sample;
+- calibration version if known;
+- legacy authority/provenance classification.
+
+Identity resolution must fail closed on ambiguity.
+
+A current Mongo topology match may help validate an identity, but it cannot overwrite historical IDs stored in the telemetry row.
+
+Backfill output is never grouped only by panel position or human-readable label.
+
+### 9.10 Phase M4 — Seed P2 Durable Current State
+
+Current State is seeded from the newest canonical evidence at or before `T0`, then naturally advanced by dual-write data after `T0`.
+
+Per identity/metric:
+
+1. collect the newest accepted candidate from canonical retained evidence;
+2. compare timestamps/provenance;
+3. merge metrics independently according to P2 rules;
+4. retain original observed/received timestamps;
+5. retain calibration/provenance metadata;
+6. reconcile Energy against the P1 baseline;
+7. mark the identity `CURRENT_STATE_READY`.
+
+The seed must not refresh timestamps.
+
+If a latest value is 30 minutes old at migration time, it remains 30 minutes old and may correctly evaluate as STALE/OFFLINE.
+
+### 9.11 Phase M5 — Reconstruct P1 Energy baseline
+
+Energy baseline reconstruction uses an evidence hierarchy.
+
+#### Tier A — already durable certified state
+
+For SNMP/Eltek, existing `snmp_feed_energy_state` is the first baseline candidate because it is already a durable Site Mapper-derived accumulator.
+
+It is cross-checked against retained SNMP V/I history before promotion to the new P1 state.
+
+#### Tier B — explicit Site Mapper-derived entity evidence
+
+For BFDB/MQTT, `telemetry_entity_samples` values explicitly carrying the approved derived formula/provenance are valid baseline evidence.
+
+The latest candidate is not accepted merely because it has the largest numeric `energyKwh`; identity, formula, chronology and continuity are validated.
+
+#### Tier C — reconstruction from retained accepted power/V-I evidence
+
+Where durable/explicit accumulated state is incomplete, P5 may reconstruct accepted energy from retained canonical measurements using the historical rule applicable to that period:
+
+- use recorded historical effective values;
+- use the historical real integration clock;
+- respect the applicable maximum gap;
+- do not bridge invalid/missing evidence;
+- do not retroactively apply new calibration;
+- preserve known source/calibration discontinuities.
+
+Reconstruction uses stored historical `power_w` when its canonical provenance is established; otherwise it may derive power from historically recorded coherent V/I under the certified contract.
+
+#### Tier D — insufficient evidence
+
+If none of the above can establish a trustworthy baseline:
+
+- do not start at silent zero for an existing circuit;
+- mark `RECONCILIATION_REQUIRED`;
+- preserve the usable historical rollups that can still be proven;
+- require explicit repair/baseline approval before that identity is certified for lifetime continuity.
+
+### 9.12 Legacy energy reset detection
+
+The pre-hardening BFDB accumulator was process-memory based and recovered from recent historian evidence. Therefore P5 must explicitly search for legacy lifetime discontinuities.
+
+Signals include:
+
+- accumulated energy decreasing materially;
+- energy returning near zero after a runtime/history gap;
+- source identity changing while circuit identity remains stable;
+- absence of derived-state provenance across a restart boundary.
+
+A detected legacy reset is **not** interpreted as negative consumption.
+
+Migration records a legacy continuity segment/epoch.
+
+Where retained V/I/P evidence permits deterministic re-integration, P5 can reconstruct a continuous Site Mapper lifetime across the reset while retaining an audit reference to the old visible counter.
+
+Where evidence does not permit reconstruction, the continuity gap remains explicit and certification is withheld.
+
+### 9.13 Calibration handling during backfill
+
+Historical calibration is preserved as recorded.
+
+For rows that contain:
+
+- `raw_current_a`;
+- `current_calibration_factor`;
+- `current_calibration_version`;
+
+P5 carries those values/version into provenance and P3 segment boundaries.
+
+For older rows without calibration metadata:
+
+- the stored operational current/power is treated as the historical accepted value;
+- provenance is marked as legacy calibration unknown where necessary;
+- today's configured calibration is never applied retroactively.
+
+If a calibration change can be identified inside retained history, the P3 rollup is segmented at that boundary.
+
+P1's new "do not integrate across calibration change" rule applies natively after `T0`. P5 does not silently rewrite an old accepted interval merely to make legacy history look like the new rule.
+
+Any retroactive recalibration is a separate explicit reconciliation project.
+
+### 9.14 Phase M6 — HOURLY backfill
+
+HOURLY is backfilled from oldest retained canonical evidence toward `T0`.
+
+Processing unit:
+
+`bounded time chunk + canonical identity/provenance segment`
+
+For each chunk:
+
+1. read source evidence in deterministic order;
+2. deduplicate according to historical identity/event keys available;
+3. classify provenance/quality;
+4. compute P3 mergeable V/I/P statistics;
+5. compute/split accepted energy intervals at UTC hour boundaries;
+6. preserve historical topology/calibration/authority segmentation;
+7. produce contract-specific certified aggregates where required;
+8. persist hourly rows idempotently;
+9. run integrity checks;
+10. mark the chunk/range VERIFIED or record its exception.
+
+Backfill is resumable at chunk boundaries.
+
+One bad identity/range must not force previously verified ranges to be recomputed from scratch.
+
+### 9.15 Phase M7 — DAILY and MONTHLY backfill
+
+DAILY is generated from verified HOURLY state only.
+
+MONTHLY is generated from verified DAILY/HOURLY state.
+
+This is deliberate:
+
+```text
+RAW
+ -> canonical HOURLY
+ -> DAILY
+ -> MONTHLY
+```
+
+not three independent aggregation implementations against RAW.
+
+Selected validation ranges are also calculated directly from RAW and compared to the composed results to prove the merge algebra.
+
+The canonical permanent chain remains lower-tier compositional.
+
+### 9.16 Historical no-data and gap ledger
+
+Backfill must distinguish:
+
+- period with no commissioned identity;
+- commissioned identity but no received observation;
+- invalid/unusable observations;
+- coverage gap;
+- migration ambiguity;
+- source outage;
+- legacy evidence unavailable.
+
+A missing hourly row alone is insufficient to explain which case occurred.
+
+The migration lifecycle metadata records known no-data/gap spans so P4 and P6 can distinguish "verified absence" from "backfill not completed".
+
+### 9.17 Backfill ordering and live-ingest priority
+
+Backfill always yields to live ingestion.
+
+Rules:
+
+- bounded batches/chunks;
+- bounded DB transactions;
+- no full-history table lock;
+- configurable concurrency;
+- rate/IO throttling;
+- pause capability;
+- automatic resume from watermark;
+- WAL/temp-space monitoring;
+- maintenance headroom preserved.
+
+If live telemetry latency or PostgreSQL health degrades, backfill pauses before live ingestion is compromised.
+
+### 9.18 Shadow reconciliation
+
+For each certified sample range, compare legacy and new representations.
+
+Required comparison classes include:
+
+**Current State**
+
+- latest V/I/P;
+- Energy baseline/lifetime;
+- timestamps;
+- quality/provenance.
+
+**V/I/P history**
+
+- first/last;
+- min/max;
+- weighted average;
+- standard deviation where direct RAW calculation is available;
+- counts.
+
+**Energy**
+
+- reconstructed accepted delta;
+- legacy Site Mapper accumulated change where comparable;
+- covered seconds;
+- gap intervals;
+- lifetime endpoint.
+
+**Hierarchy**
+
+- breaker membership;
+- Panel/Frame/Shelf/Chassis/QDF totals according to P0.
+
+**Certified QDF**
+
+- E1 eligibility;
+- contributing feeds;
+- total energy;
+- alignment/coverage.
+
+Differences are classified, not merely logged as "mismatch".
+
+Example classes:
+
+- expected semantic change;
+- legacy bug/ambiguity;
+- numeric tolerance only;
+- missing provenance;
+- unrecoverable evidence;
+- migration defect.
+
+### 9.19 Numeric tolerance policy
+
+Migration never hides arbitrary differences behind one loose percentage.
+
+Each metric/operation gets an explicit tolerance class:
+
+- identity/count/topology/event membership: exact;
+- integer counters: exact;
+- timestamps/bucket boundaries: exact unless the existing contract defines an alignment tolerance;
+- Float64 arithmetic: small absolute + relative numeric tolerance;
+- composed energy: tolerance derived from Float64 summation, not a business-percentage allowance;
+- Modbus FLOAT32 comparison: evaluated separately at the wire boundary.
+
+Tolerance values are implementation/UAT constants and are recorded in the migration report.
+
+A result outside tolerance prevents certification of that range.
+
+### 9.20 Historical watermark states
+
+Per dataset/range, migration state progresses:
+
+```text
+UNSCANNED
+-> SCANNED
+-> BACKFILLED
+-> RECONCILED
+-> VERIFIED
+-> FROZEN
+```
+
+Exceptions use explicit states such as:
+
+- `PARTIAL`;
+- `AMBIGUOUS`;
+- `RECONCILIATION_REQUIRED`;
+- `FAILED`.
+
+Only `VERIFIED` ranges may advance to `FROZEN`.
+
+Only `FROZEN` ranges can later become candidates for RAW retirement under P6/P8.
+
+### 9.21 Query-router shadow migration
+
+P4 is introduced first against RAW-only semantics, then compared against the current endpoints.
+
+As P5 verifies permanent tiers:
+
+1. P4 reads RAW and permanent rollup in parallel for selected ranges;
+2. responses are compared at the same effective resolution;
+3. mismatches are recorded against `migration_run_id`;
+4. certified ranges become eligible for rollup-primary reads;
+5. public compatibility endpoints remain unchanged externally.
+
+The key certification condition is:
+
+```text
+same query
+same permanent resolution
+legacy RAW path ~= new rollup path
+```
+
+within the metric-specific contract/tolerance.
+
+### 9.22 Read cutover
+
+Read cutover occurs only after:
+
+- P1 Energy State is certified for required identities;
+- P2 Current State is ready;
+- required HOURLY ranges are VERIFIED;
+- DAILY/MONTHLY composition is reconciled;
+- P4 shadow comparison passes;
+- QDF certified contracts pass;
+- UI/Modbus/Metasys validation passes for current-state consumers.
+
+Then:
+
+`NEW_READ_PRIMARY`
+
+becomes active.
+
+Legacy RAW/history is still retained.
+
+This creates a deliberate soak/rollback period before any destructive retention.
+
+### 9.23 Rollback
+
+Before P6 destructive retention begins, rollback is straightforward because legacy evidence remains intact.
+
+Rollback means:
+
+- stop/pause new read-primary routing;
+- return public reads to legacy paths;
+- keep new structures for diagnosis or clear/rebuild them by migration run;
+- do not rewrite source evidence;
+- do not reset P1 lifetime silently.
+
+Rollback is a routing/migration-state operation, not a destructive database restore.
+
+Once RAW chunks have been deleted under P6, rollback cannot promise restoration of deleted detail unless a verified COLD archive exists. Therefore destructive retention is explicitly outside the migration rollback window.
+
+### 9.24 No destructive action during P5
+
+P5 itself may:
+
+- create new structures;
+- add indexes required by the migration;
+- insert/update new state/rollups;
+- scan and compare legacy data;
+- mark lifecycle/watermarks;
+- freeze verified permanent rollups.
+
+P5 may **not**:
+
+- drop RAW chunks;
+- enable automatic retention;
+- truncate legacy tables;
+- delete `telemetry_samples`;
+- delete `telemetry_entity_samples`;
+- delete `industrial_observations`;
+- replace source evidence with compacted data.
+
+Destructive lifecycle begins only under separately approved P6/P7/P8 gates.
+
+### 9.25 Migration completion artifact
+
+A completed migration produces a machine-readable and operator-readable certification report containing at least:
+
+- migration run ID;
+- T0;
+- source row/time-range inventory;
+- target row/range inventory;
+- Current State identities ready/partial/failed;
+- Energy identities certified/reconciliation-required;
+- hourly/daily/monthly verified ranges;
+- known gaps;
+- calibration/source/epoch boundaries;
+- QDF contract results;
+- reconciliation/tolerance results;
+- unresolved exceptions;
+- disk usage before/after migration;
+- rollback status;
+- earliest RAW-retirement-eligible watermark.
+
+Migration is not "complete" merely because backfill jobs finished.
+
+It is complete only when required ranges/identities are certified or explicitly accepted as exceptions.
+
+### 9.26 P5 acceptance scenarios
+
+P5 is implementation-ready only if these scenarios have deterministic expected outcomes:
+
+1. **Live ingest during backfill:** new telemetry continues without duplicate or lost Current/Energy state.
+2. **Backfill restart:** migration resumes from durable watermark without duplicating rollups.
+3. **Same migration rerun:** target state remains idempotent.
+4. **Insufficient disk headroom:** migration refuses to start destructive shortcuts.
+5. **Latest-state seed:** timestamps remain original; restart does not make them fresh.
+6. **BFDB derived provenance present:** baseline can be promoted only after formula/identity validation.
+7. **Numeric energy without provenance:** is not blindly adopted as canonical lifetime.
+8. **SNMP durable state:** is cross-validated and promoted without double integration.
+9. **Legacy accumulator reset:** detected and segmented/reconstructed; never treated as negative consumption.
+10. **Old calibration metadata present:** preserved exactly.
+11. **Old calibration metadata absent:** current calibration is not applied retroactively.
+12. **Hourly boundary:** energy is split deterministically and reconciles.
+13. **Topology move:** historical parent IDs remain unchanged during backfill.
+14. **Unknown historical identity:** range stays ambiguous/non-certified.
+15. **Daily/monthly:** composed values reconcile with selected direct-RAW validation.
+16. **QDF E1:** frozen certified aggregate agrees with historical contract evidence.
+17. **P4 shadow:** old/new result at same resolution agrees within explicit tolerance.
+18. **Read cutover:** switching to new reads changes no certified operational result unexpectedly.
+19. **Rollback before retention:** legacy reads can be restored without data recovery.
+20. **P5 completion:** no RAW row has been deleted.
+
+### 9.27 P5 frozen invariants
+
+1. Migration is additive and non-destructive.
+2. One durable UTC `T0` separates legacy backfill from native new-model ingestion.
+3. Live ingestion has priority over backfill.
+4. Backfill is resumable and idempotent.
+5. Historical values are preserved as recorded; today's calibration/topology is not projected backward.
+6. Numeric legacy energy without provenance is not automatically canonical lifetime.
+7. P1 lifetime baseline requires an evidence hierarchy and reconciliation.
+8. Legacy accumulator resets/discontinuities are explicit, not hidden.
+9. HOURLY is backfilled first and becomes the permanent historical basis.
+10. DAILY/MONTHLY are composed from verified lower tiers.
+11. Known gaps/absence are recorded explicitly.
+12. Every verified range has reconciliation evidence and migration provenance.
+13. Public read cutover happens before destructive retention and has a rollback soak period.
+14. P5 never deletes RAW.
+15. P6/P7/P8 cannot act on a range until P5 has made that range VERIFIED/FROZEN under the required contracts.
 
 ## 10. P6 — Storage Guardian
 

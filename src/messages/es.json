@@ -983,6 +983,7 @@
     "appliedAdjustment": "Ajuste aplicado:",
     "equivalentFactor": "Factor equivalente:",
     "displayedCurrent": "Corriente mostrada:",
+    "ampUnit": "A",
     "statusClockWarning": "Advertencia de reloj: consultar estado y origen de lecturas",
     "reportingCircuits": "{count, plural, one {# circuito con lecturas} other {# circuitos con lecturas}}"
   },

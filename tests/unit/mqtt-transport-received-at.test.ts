@@ -30,4 +30,18 @@ describe('MQTT transport receive timestamp contract', () => {
     expect(runtime).toContain('const now = receivedAt;');
     expect(runtime).toContain('service.ingest(topic, payload, receivedAt)');
   });
+
+  it('correlates detached Modbus fan-out with the immutable MQTT transport timestamp', () => {
+    const runtime = source('src/modules/telemetry/infrastructure/telemetry-runtime.ts');
+    const start = runtime.indexOf('const mappedReadings: Array<');
+    const end = runtime.indexOf('const rawPacket: unknown', start);
+    const fanout = runtime.slice(start, end);
+
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    expect(fanout).toContain('reading.receivedAt === receivedAt');
+    expect(fanout).toContain('item.sourceIdentity === serial');
+    expect(fanout).toContain('item.receivedAt === receivedAt');
+    expect(fanout).not.toContain('result.value.receivedAt');
+  });
 });

@@ -510,39 +510,404 @@ P1 is implementation-ready only if these scenarios have deterministic expected o
 11. The integration cadence is measured from timestamps; no fixed "one sample = N minutes" rule exists.
 12. The certified maximum gap is source-profile configuration; the current compatibility baseline is 120 seconds.
 
-## 6. P2 — Current state independent from history
+## 6. P2 — Current State independent from History
 
-Current operational state must not depend on retaining historical RAW.
+**P2 status:** planned/frozen for implementation design. No code or schema change is authorized by this section alone.
 
-Logical current-state grain:
+P2 removes the remaining operational dependency between "what is true now" and retained time-series history.
 
-`source + circuit/breaker identity`
+### 6.1 Existing coupling to remove
 
-Minimum current-state content:
+Current `main` already separates LIVE delivery from historian writes:
 
-- V;
-- I;
-- P;
-- energy lifetime;
-- quality;
+```text
+accepted sample
+├-> in-process TelemetryHub / LIVE / SSE
+└-> historian / Timescale
+```
+
+and the Modbus sidecar keeps its own ephemeral latest-state map.
+
+However, two important restart/reconstruction paths still depend on retained historical rows:
+
+- `TelemetryHub.latestByEntity` is in-memory only and is empty after process restart until state is repopulated;
+- `query_latest_entity_samples()` reconstructs latest entity packets from `telemetry_entity_samples` and currently searches only rows from the last 7 days;
+- QDF and Metasys/Eltek projections call `queryLatestEntities()`, which currently resolves through that historical table.
+
+Therefore historical retention cannot safely prune `telemetry_entity_samples` until P2 introduces a durable current-state boundary.
+
+### 6.2 Target separation
+
+After P2, Site Mapper has three different persistence/read concerns:
+
+```text
+                    ACCEPTED CANONICAL TELEMETRY
+                              |
+              +---------------+---------------+
+              |               |               |
+              v               v               v
+       DURABLE CURRENT     ENERGY STATE     HISTORY
+          STATE             / LIFETIME      / RAW
+              |               |               |
+              +-------+-------+               |
+                      |                       |
+                      v                       v
+               RUNTIME LATEST          ROLLUPS / COLD
+                      |
+          +-----------+-----------+
+          |           |           |
+          v           v           v
+          UI         SSE       MODBUS
+                               / METASYS
+```
+
+**Current State is not History.**
+
+Deleting historical RAW must never delete the only copy of the current operational state.
+
+### 6.3 Persistence boundary
+
+Durable Current State belongs in the telemetry persistence boundary, using ordinary PostgreSQL state storage rather than a Timescale time-series/hypertable retention surface.
+
+Rationale:
+
+- cardinality is bounded by commissioned telemetry identities/signals, not by time;
+- Current State needs UPDATE/UPSERT semantics, not append-only time-series semantics;
+- it must not be touched by chunk retention;
+- it must survive application and Modbus process restarts;
+- it must remain operational even when all eligible historical RAW chunks are removed.
+
+MongoDB remains topology/application-structure authority. It is not promoted to canonical telemetry-state storage by this hardening.
+
+Exact SQL table names/types remain implementation details, but Current State MUST be physically excluded from the RAW retirement policy.
+
+### 6.4 Canonical state grain
+
+The primary durable grain is a canonical telemetry identity with per-metric freshness, not merely "the last packet".
+
+Logical identity dimensions:
+
+- canonical target identity: Device / Equipment / AccessPort as already commissioned;
+- canonical breaker/circuit identity where the packet contains breaker telemetry;
+- source identity and binding provenance;
+- metric identity.
+
+A single incoming packet may update only some metrics. Missing metrics do not erase previously accepted independent metrics.
+
+The durable current representation must therefore preserve per-metric observation metadata.
+
+### 6.5 Minimum durable Current State
+
+For every canonical current metric, preserve logically:
+
+- target type;
+- target ID;
+- breaker/circuit ID where applicable;
+- source identity;
+- binding/source-point provenance;
+- metric key;
+- canonical value;
+- canonical unit;
+- quality/state;
 - observed timestamp;
 - received timestamp;
-- source identity;
-- calibration version;
-- energy epoch/version.
+- event/message identity where available;
+- calibration version where applicable;
+- authority version;
+- energy epoch/version for Energy;
+- last update timestamp.
 
-Consumers:
+For electrical breaker state the materialized current view must be able to expose coherently:
 
-- breaker UI;
-- panel/frame/shelf/chassis views;
-- Power Path;
-- connection diagrams;
-- realtime UI;
-- Modbus/Metasys.
+- `voltage_v`;
+- `current_a`;
+- `power_w`;
+- `energy_lifetime_kwh`;
+- state/quality;
+- individual metric timestamps;
+- source/provenance.
 
-Acceptance invariant:
+A stored current metric may additionally preserve `last_good_value` for diagnostics, but an invalid/newer observation must never allow an old numeric value to masquerade as currently VALID.
 
-> Historical RAW may be removed without changing the current value presented to any operational consumer.
+### 6.6 Update semantics
+
+Current State follows **newest accepted metric wins**, with metric-level monotonicity.
+
+For each metric:
+
+```text
+incoming absent
+-> keep current metric unchanged
+
+incoming valid and newer
+-> replace current value + metadata
+
+incoming valid and same committed event
+-> idempotent no-op
+
+incoming older
+-> retain current state; evidence may remain historical only
+
+incoming explicitly invalid/newer
+-> update current quality/availability
+-> do not present the previous numeric value as VALID
+```
+
+A partial packet is a patch, not a replacement of the full entity state.
+
+This preserves the existing `TelemetryHub` behavior where voltage/current/power/energy can have independent latest timestamps.
+
+### 6.7 Current State and P1 energy
+
+P1 Energy State and P2 Current State have different ownership but must agree.
+
+P1 owns:
+
+- integration anchor;
+- lifetime progression;
+- energy epoch;
+- coverage/integrated intervals;
+- authority continuity.
+
+P2 exposes the latest operational Energy value to consumers.
+
+For Energy:
+
+`P2.energy_lifetime_kwh == P1.canonical energy_lifetime_kwh`
+
+P2 must never independently integrate, increment or reconstruct Energy from a chart/history query.
+
+An atomic or transactionally ordered projection must prevent Current State from publishing a lifetime value that was not committed by P1.
+
+### 6.8 Runtime cache
+
+`TelemetryHub` remains useful as the fast in-process cache/subscription surface.
+
+After P2 its role becomes:
+
+`Durable Current State -> hydrated runtime cache -> LIVE consumers`
+
+not:
+
+`runtime memory = only current truth`
+
+The in-memory Hub is disposable and reconstructible.
+
+It may continue to merge partial telemetry exactly as today, but its merge rules must match the durable Current State contract so restart does not produce different values from uninterrupted runtime.
+
+### 6.9 Startup / restart hydration
+
+On application startup, before declaring telemetry recovery complete:
+
+1. load durable Current State for active commissioned telemetry identities;
+2. hydrate the runtime `TelemetryHub`;
+3. restore P1 canonical energy state/lifetime;
+4. evaluate freshness using the original metric timestamps;
+5. expose the recovered state to UI/SSE;
+6. republish/refresh the Modbus projection from recovered canonical state;
+7. then continue normal live updates.
+
+Restart does **not** refresh timestamps.
+
+Example:
+
+```text
+last valid current = 10:00
+process restarts   = 10:30
+```
+
+The restored measurement remains observed at 10:00 and therefore may be STALE/OFFLINE under its existing freshness contract. It does not become VALID merely because the application restarted.
+
+### 6.10 Read-time freshness
+
+Current State persists the last accepted observation and its intrinsic quality.
+
+STALE/OFFLINE age is evaluated against the stored observation/receive timestamps and the applicable freshness profile.
+
+No periodic database rewrite is required simply to change a value from VALID to STALE.
+
+This prevents write amplification and preserves the real observation time.
+
+### 6.11 Invalid, missing and stale are distinct
+
+P2 freezes these semantics:
+
+- **missing/unobserved:** no accepted value has ever existed;
+- **invalid:** a newer observation exists but cannot be used as a valid measurement;
+- **stale:** a previously valid value exists but is too old for LIVE use;
+- **offline:** source/device freshness rules classify the publisher unavailable;
+- **valid zero:** an explicit accepted zero measurement;
+- **valid:** accepted and within freshness limits.
+
+No state may silently collapse missing/invalid/stale into numeric zero.
+
+The existing Modbus `MODBUS_MISSING_POLICY=zero` remains a wire-compatibility behavior only. A Modbus zero produced by that compatibility policy is not written back into Current State and never becomes canonical truth.
+
+### 6.12 Parent totals and projections
+
+Durable Current State is stored primarily at canonical source/circuit identity.
+
+Panel / Frame / Shelf / Chassis / QDF totals are derived from unique current child states according to the P0 aggregation contract.
+
+Parent totals may be cached/materialized for performance, but they are projections and never become a second electrical source of truth.
+
+This avoids:
+
+- double counting the same breaker shown in multiple diagrams;
+- parent/child divergence;
+- duplicated lifetime counters;
+- topology-driven rewrites of source measurements.
+
+### 6.13 Topology changes
+
+Current State follows stable canonical telemetry/equipment identity, not a UI path string.
+
+If an existing breaker is moved from B3 to B4 without changing its canonical equipment identity:
+
+- its current electrical state remains the same;
+- its new current parent projection uses B4;
+- historical B3 membership remains historical.
+
+If hardware is replaced with a genuinely new canonical equipment identity:
+
+- the old Current State is retired/tombstoned from ACTIVE projection;
+- it is not silently reassigned;
+- P1 determines whether Energy lifetime continuity is carried through an explicit source/identity reconciliation.
+
+### 6.14 Decommissioning
+
+Removing an identity from ACTIVE topology does not make its last state eligible for RAW-style retention deletion.
+
+The durable state is marked retired/tombstoned or otherwise excluded from active reads while preserving provenance long enough for audit/reconciliation policy.
+
+A new unrelated identity must never inherit a retired row merely because it occupies the same panel position.
+
+### 6.15 Failure isolation and durability
+
+Historical persistence failure and Current State persistence failure are different faults.
+
+Required behavior:
+
+- history failure does not rewrite Current State;
+- Current State failure does not fabricate success by reading an old history row;
+- Modbus failure does not mutate Current State;
+- UI/SSE failure does not mutate Current State;
+- Storage Guardian never attempts to free capacity by deleting Current State.
+
+For profiled MQTT sources, the existing durable raw-capture boundary remains the transport ACK guarantee. Canonical Current State projection may be recovered/replayed from the durable capture/outbox after a crash; normal Current State reads must not scan time-series history to do so.
+
+For SNMP, where the telemetry store already commits a batch transactionally, implementation should update Current State within the same serialized canonical commit whenever practical.
+
+### 6.16 Current-State API contract
+
+Existing callers should not need to know whether the backing source changed.
+
+The logical capability remains:
+
+`queryLatestEntities(targetIds, targetType)`
+
+but after P2 it resolves from Durable Current State, not from `telemetry_entity_samples WHERE received_at >= NOW() - 7 days`.
+
+The compatibility route `/entity-latest` may remain, but its persistence source must change.
+
+A Current State query:
+
+- has no history window;
+- never searches backward N days;
+- returns the latest canonical state regardless of RAW retention;
+- includes original timestamps so callers can evaluate freshness;
+- fails closed when no canonical state exists.
+
+### 6.17 Modbus / Metasys
+
+The frozen Modbus wire contract does not change.
+
+The Modbus sidecar may remain an ephemeral in-memory projection, because P2 makes it reconstructible from durable canonical Current State.
+
+After a Modbus sidecar restart:
+
+```text
+Durable Current State
+-> application/projection refresh
+-> ModbusLatestState
+-> FC04
+```
+
+It must not require:
+
+- `telemetry_samples`;
+- `telemetry_entity_samples`;
+- hourly/daily/monthly rollups;
+- Mongo historical telemetry.
+
+Existing staleness and missing policies continue to apply using the preserved original timestamps.
+
+### 6.18 Storage Guardian exclusion
+
+The following are **never RAW-retention candidates**:
+
+- Durable Current State;
+- P1 Energy State / lifetime;
+- energy epoch/reconciliation ledger;
+- telemetry bindings/topology authority;
+- lifecycle/audit ledger.
+
+The destructive eligibility set is limited to explicitly classified historical RAW chunks after their permanent representations are verified.
+
+### 6.19 Migration / backfill for Current State
+
+Before any RAW deletion is enabled:
+
+1. create the empty durable Current State projection;
+2. for each commissioned identity, select the newest canonical evidence from existing retained history/current runtime;
+3. merge per metric using the same P2 monotonic rules;
+4. attach calibration/authority/energy epoch metadata;
+5. reconcile P2 Energy with P1 lifetime;
+6. mark identity as `CURRENT_STATE_READY`;
+7. hydrate runtime from the new durable state;
+8. compare old and new LIVE/Modbus results;
+9. only then switch `queryLatestEntities` to the new source.
+
+No historical row is deleted during this migration.
+
+### 6.20 P2 acceptance scenarios
+
+P2 is implementation-ready only if these scenarios have deterministic expected outcomes:
+
+1. **Normal live update:** Current State and runtime cache converge on the same canonical values.
+2. **Partial packet:** omitted metrics retain their previous independent current values.
+3. **Older packet:** cannot roll a current metric backward.
+4. **Explicit invalid:** old value is not exposed as currently VALID.
+5. **Valid zero:** remains zero and VALID while fresh.
+6. **Application restart:** current values reappear without querying RAW history.
+7. **Restart after long outage:** values recover with original timestamps and correctly appear STALE/OFFLINE.
+8. **Modbus restart:** FC04 projection can be rebuilt from Current State without historical queries.
+9. **Delete all eligible RAW history:** LIVE state and P1 lifetime are unchanged.
+10. **Delete `telemetry_entity_samples` older than the retention boundary:** `queryLatestEntities` remains functional from Current State.
+11. **Historical database unavailable:** already-persisted Current State remains readable; history endpoints may fail independently.
+12. **Current State store unavailable:** system reports explicit degraded/current-state fault; it does not silently substitute old historical rows as authoritative current truth.
+13. **Breaker moved B3 -> B4:** current measurement follows the stable breaker identity while old history remains attributed to B3.
+14. **Breaker replacement:** new identity does not inherit old Current State implicitly.
+15. **Energy check:** P2 Energy exactly reflects committed P1 lifetime; it never integrates independently.
+16. **Storage pressure:** Guardian cannot select Current State tables for destructive cleanup.
+
+### 6.21 P2 frozen invariants
+
+1. Current operational truth is durable and bounded by identity cardinality, not time-series length.
+2. Current State is not stored only in process memory.
+3. Current State is not reconstructed by a normal read from historical RAW.
+4. Runtime cache is reconstructible and non-authoritative.
+5. Per-metric timestamps survive partial updates and restarts.
+6. An older observation cannot roll back a newer current metric.
+7. Missing/invalid/stale/offline/zero are different states.
+8. Parent aggregates are projections of unique canonical child state.
+9. P2 does not integrate Energy; P1 owns lifetime.
+10. Modbus is reconstructible from Current State and never requires historical retention.
+11. Storage Guardian cannot delete Current State.
+12. Topology path changes do not rewrite canonical current identity.
+13. Restart does not make an old measurement fresh.
+14. Existing `queryLatestEntities` callers may retain their interface while the backing source migrates away from history.
+15. After P2 certification, retention of historical RAW is no longer a prerequisite for LIVE/UI/Modbus correctness.
 
 ## 7. P3 — Historical rollup contract
 

@@ -977,7 +977,7 @@
     "sourceTechnical": "Origen y marca de tiempo originales",
     "lastReceivedLima": "Última recepción (Lima):",
     "rawTimestamp": "Marca de tiempo original:",
-    "currentAdjusted": "Ajustada {percent}%",
+    "currentAdjusted": "Ajuste {percent}%",
     "measurementDetail": "Detalle de medición",
     "originalCurrent": "Corriente original:",
     "appliedAdjustment": "Ajuste aplicado:",

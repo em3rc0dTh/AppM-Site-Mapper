@@ -84,3 +84,29 @@ Consulta desde la interfaz **LIVE**, luego cambia a **24H** y **7D**. El panel m
 **Resultado aprobado:** identificar el Panel, fuente, posición, punto y breaker; mostrar 4/4 cuando esté validado y explicar qué falta cuando LIVE no aparece.
 
 [Siguiente: comprobar estado y resolver errores](verificacion.md) · [Contrato MQTT técnico](../telemetry/contract.md).
+
+
+## Ajuste de corriente del breaker (CAL-01)
+
+Cuando un Circuit Breaker tiene una calibración activa, la interfaz sigue mostrando una sola corriente operacional. En la ficha del breaker aparece una indicación pequeña como **Ajustada +6.38%** y el bloque **Detalle de medición** permite revisar:
+
+- Corriente original recibida del sensor.
+- Ajuste aplicado.
+- Factor equivalente.
+- Corriente mostrada.
+
+La tabla del Panel no agrega columnas nuevas: `I` y `P` ya representan el valor operacional efectivo.
+
+Para cambiar el ajuste:
+
+1. Abre el Circuit Breaker.
+2. Pulsa **CONFIGURAR EQUIPMENT**.
+3. Edita **Ajuste de medición (%)**.
+4. Revisa el factor equivalente y, cuando exista una lectura LIVE, la vista previa `RAW A → resultado A`.
+5. Guarda.
+
+Cada cambio crea internamente una nueva versión de calibración. El operador no necesita administrar `CAL-001`, `CAL-002`, etc.
+
+Importante: `LIVE` sigue significando frescura de telemetría; no significa que una calibración esté certificada. Si un breaker no tiene una calibración aprobada, Site Mapper usa la lectura sin ajuste (factor efectivo 1.0000).
+
+[Contrato técnico de calibración](../architecture/measurement-calibration.md).

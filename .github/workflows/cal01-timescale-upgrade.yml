@@ -1,0 +1,78 @@
+name: CAL-01 existing Timescale upgrade
+
+on:
+  pull_request:
+    paths:
+      - 'infra/telemetry-store/**'
+      - '.github/workflows/cal01-timescale-upgrade.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'infra/telemetry-store/**'
+      - '.github/workflows/cal01-timescale-upgrade.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade-existing-timescale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      timescaledb:
+        image: timescale/timescaledb:latest-pg16
+        env:
+          POSTGRES_DB: site_mapper_telemetry
+          POSTGRES_USER: site_mapper
+          POSTGRES_PASSWORD: ci-cal01-upgrade
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U site_mapper -d site_mapper_telemetry"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      PGPASSWORD: ci-cal01-upgrade
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Create pre-CAL-01 schema and evidence row
+        run: |
+          sed '/^SELECT create_hypertable(/,/^);$/d' infra/telemetry-store/init/001-telemetry.sql \
+            | psql -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry -v ON_ERROR_STOP=1
+
+          psql -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO telemetry_samples (
+            observed_at, received_at, source_identity, device_id,
+            shelf_id, frame_id, panel_id, breaker_id, raw_point_id,
+            message_id, state, voltage_v, current_a, power_w, energy_kwh
+          ) VALUES (
+            '2026-11-30T12:00:00Z', '2026-11-30T12:00:01Z', 'QDF2',
+            'device-1', 'shelf-1', 'frame-1', 'panel-1', 'breaker-1',
+            '0_1_1', 'before-cal-01', 'ONLINE', -53.2, 9.01, 479.332, 1.25
+          );
+          SQL
+
+      - name: Apply migration 006 twice
+        run: |
+          psql -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry \
+            -v ON_ERROR_STOP=1 -f infra/telemetry-store/init/006-current-calibration.sql
+          psql -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry \
+            -v ON_ERROR_STOP=1 -f infra/telemetry-store/init/006-current-calibration.sql
+
+      - name: Prove additive upgrade preserves old history
+        run: |
+          test "$(psql -At -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry -c \
+            "SELECT COUNT(*) FROM information_schema.columns WHERE table_name='telemetry_samples' AND column_name IN ('raw_current_a','current_calibration_factor','current_calibration_version')")" = "3"
+
+          test "$(psql -At -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry -c \
+            "SELECT COUNT(*) FROM telemetry_samples WHERE message_id='before-cal-01' AND current_a=9.01 AND power_w=479.332 AND energy_kwh=1.25")" = "1"
+
+          test "$(psql -At -h 127.0.0.1 -p 55432 -U site_mapper -d site_mapper_telemetry -c \
+            "SELECT COUNT(*) FROM telemetry_samples WHERE message_id='before-cal-01' AND raw_current_a IS NULL AND current_calibration_factor IS NULL AND current_calibration_version IS NULL")" = "1"

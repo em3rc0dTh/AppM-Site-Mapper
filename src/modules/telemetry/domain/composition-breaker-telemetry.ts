@@ -16,6 +16,9 @@ export interface CompositionBreakerTelemetry {
   readonly status: BreakerLiveStatus;
   readonly voltageV?: number;
   readonly currentA?: number;
+  readonly rawCurrentA?: number;
+  readonly currentCalibrationFactor?: number;
+  readonly currentCalibrationVersion?: string;
   readonly powerW?: number;
   readonly energyKwh?: number;
   readonly state?: string;
@@ -60,6 +63,31 @@ function numericMetric(value: unknown, expectedUnit: string): number | undefined
         ? Number(value)
         : Number.NaN;
   return Number.isFinite(number) ? number : undefined;
+}
+
+function currentCalibrationFields(raw: unknown): Pick<
+  CompositionBreakerTelemetry,
+  'rawCurrentA' | 'currentCalibrationFactor' | 'currentCalibrationVersion'
+> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const metric = raw as Record<string, unknown>;
+  const rawCurrentA =
+    typeof metric.rawValue === 'number' && Number.isFinite(metric.rawValue)
+      ? metric.rawValue
+      : undefined;
+  const currentCalibrationFactor =
+    typeof metric.calibrationFactor === 'number' && Number.isFinite(metric.calibrationFactor)
+      ? metric.calibrationFactor
+      : undefined;
+  const currentCalibrationVersion =
+    typeof metric.calibrationVersion === 'string' && metric.calibrationVersion
+      ? metric.calibrationVersion
+      : undefined;
+  return {
+    ...(rawCurrentA !== undefined ? { rawCurrentA } : {}),
+    ...(currentCalibrationFactor !== undefined ? { currentCalibrationFactor } : {}),
+    ...(currentCalibrationVersion ? { currentCalibrationVersion } : {}),
+  };
 }
 
 function isSiteMapperDerived(value: unknown): boolean {
@@ -140,6 +168,7 @@ function fromOwnSample(
   return {
     status: classifyTelemetryFreshness(sample.receivedAt, timestamp, now),
     ...values,
+    ...currentCalibrationFields(sample.reported.currentA),
     ...(state ? { state } : {}),
     sourceIdentity: sample.sourceIdentity,
     ...(sample.sourcePointId ? { sourcePointId: sample.sourcePointId } : {}),
@@ -176,6 +205,7 @@ function fromGatewayReading(
   return {
     status: classifyTelemetryFreshness(reading.receivedAt, timestamp, now),
     ...values,
+    ...currentCalibrationFields(reading.metrics.currentA),
     ...(reading.state ? { state: reading.state.value } : {}),
     sourceIdentity: reading.sourceIdentity,
     sourcePointId: reading.rawPointId,

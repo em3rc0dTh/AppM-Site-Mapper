@@ -1,4 +1,6 @@
+import hashlib
 import json
+import math
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -200,6 +202,48 @@ def _remove_untrusted_energy(sample, conn):
     return clone
 
 
+def _legacy_delta_between(conn, identity, source, start, end, max_gap_seconds=120):
+    if start is None or end <= start:
+        return 0.0
+    row = conn.execute(
+        """
+        WITH ordered AS (
+          SELECT received_at,
+            COALESCE(power_w, ABS(voltage_v * current_a)) AS power_w,
+            current_calibration_version AS calibration_version,
+            LAG(received_at) OVER (
+              ORDER BY received_at, observed_at, raw_point_id
+            ) AS previous_at,
+            LAG(COALESCE(power_w, ABS(voltage_v * current_a))) OVER (
+              ORDER BY received_at, observed_at, raw_point_id
+            ) AS previous_power_w,
+            LAG(current_calibration_version) OVER (
+              ORDER BY received_at, observed_at, raw_point_id
+            ) AS previous_calibration_version
+          FROM telemetry_samples
+          WHERE breaker_id = %s
+            AND source_identity = %s
+            AND received_at < %s
+        )
+        SELECT COALESCE(SUM(
+          ((ABS(previous_power_w) + ABS(power_w)) / 2.0)
+          * EXTRACT(EPOCH FROM (received_at - previous_at))
+          / 3600000.0
+        ), 0)
+        FROM ordered
+        WHERE received_at > %s
+          AND previous_at IS NOT NULL
+          AND power_w IS NOT NULL
+          AND previous_power_w IS NOT NULL
+          AND received_at > previous_at
+          AND EXTRACT(EPOCH FROM (received_at - previous_at)) <= %s
+          AND calibration_version IS NOT DISTINCT FROM previous_calibration_version
+        """,
+        (identity, source, end, start, max_gap_seconds),
+    ).fetchone()
+    return float(row[0] or 0.0)
+
+
 def seed_energy_baselines(dsn, run_id):
     with psycopg.connect(dsn) as conn:
         run = get_run(conn, run_id, lock=True)
@@ -237,7 +281,16 @@ def seed_energy_baselines(dsn, run_id):
             if candidate is not None:
                 pending = float(state[2]) if state else 0.0
                 baseline = float(candidate["energyKwh"])
-                promoted = baseline + pending
+                tail_delta = _legacy_delta_between(
+                    conn,
+                    identity,
+                    source,
+                    candidate["receivedAt"],
+                    t0,
+                    120,
+                )
+                baseline_at_t0 = baseline + tail_delta
+                promoted = baseline_at_t0 + pending
                 if state:
                     # Preserve native post-T0 progression/anchor if it already exists.
                     conn.execute(
@@ -304,6 +357,15 @@ def seed_energy_baselines(dsn, run_id):
                       %s,%s,%s,%s,%s,'LEGACY_DERIVED_BASELINE','APPLIED',
                       %s,%s,%s,%s
                     )
+                    ON CONFLICT (
+                      migration_run_id, energy_identity_id, source_identity, classification
+                    ) DO UPDATE SET
+                      status = EXCLUDED.status,
+                      after_state = EXCLUDED.after_state,
+                      evidence = EXCLUDED.evidence,
+                      reason = EXCLUDED.reason,
+                      actor = EXCLUDED.actor,
+                      applied_at = NOW()
                     """,
                     (
                         uuid.uuid4(),
@@ -319,6 +381,9 @@ def seed_energy_baselines(dsn, run_id):
                                 "baselineAt": candidate["receivedAt"].isoformat()
                                 if candidate["receivedAt"]
                                 else None,
+                                "baselineCandidateKwh": baseline,
+                                "legacyTailToT0Kwh": tail_delta,
+                                "baselineAtT0Kwh": baseline_at_t0,
                                 "postT0PendingAddedKwh": pending,
                             }
                         ),
@@ -363,6 +428,13 @@ def seed_energy_baselines(dsn, run_id):
                       %s,%s,%s,%s,%s,'INSUFFICIENT_ENERGY_PROVENANCE','OPEN',
                       %s,%s,%s
                     )
+                    ON CONFLICT (
+                      migration_run_id, energy_identity_id, source_identity, classification
+                    ) DO UPDATE SET
+                      status = EXCLUDED.status,
+                      evidence = EXCLUDED.evidence,
+                      reason = EXCLUDED.reason,
+                      actor = EXCLUDED.actor
                     """,
                     (
                         uuid.uuid4(),

@@ -145,6 +145,27 @@ services:
       - site_mapper_modbus_registry_data:/data
     restart: unless-stopped
 
+  telemetry-archive:
+    profiles: ['archive']
+    build:
+      context: ./infra/telemetry-archive
+    environment:
+      TIMESCALE_DSN: 'postgresql://site_mapper:${TIMESCALE_DB_PASSWORD:?Set a private TimescaleDB password (URL-safe)}@timescaledb:5432/site_mapper_telemetry'
+      MONGODB_URI: mongodb://mongodb:27017/?replicaSet=rs0&directConnection=true
+      MONGODB_DB_NAME: '${MONGODB_DB_NAME:-seed-01}'
+      ARCHIVE_ROOT: /archive
+      OPERATIONAL_STORAGE_PATH: /timescale-data
+    volumes:
+      - site_mapper_timescale_data:/timescale-data:ro
+      - '${TELEMETRY_ARCHIVE_PATH:-./.telemetry-archive}:/archive'
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      telemetry-store:
+        condition: service_started
+    command: ['--help']
+    restart: 'no'
+
   storage-guardian:
     profiles: ['guardian']
     build:

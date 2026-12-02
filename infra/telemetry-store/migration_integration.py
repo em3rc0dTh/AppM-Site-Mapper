@@ -213,7 +213,7 @@ class MigrationTests(unittest.TestCase):
         self.seed_legacy()
         self.start()
         migration.seed_energy_baselines(DSN, self.run_id)
-        rebuilt = migration.reconstruct_legacy_intervals(DSN, self.run_id)
+        rebuilt = migration.reconstruct_legacy_intervals(DSN, self.run_id, 120)
         self.assertEqual(rebuilt["resetRequired"], 0)
         self.assertGreaterEqual(rebuilt["eventsBackfilled"], 3)
 

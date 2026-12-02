@@ -4835,21 +4835,57 @@ The hardening does not reinterpret these codes.
 
 Base breaker registers do not gain new adjacent quality registers; adding them would mutate the frozen base map.
 
-### 13.6 Current v1.3 datatype discrepancy gate
+### 13.6 Customer workbook authority — v1.3 CLOSED
 
-The repository currently contains a documentary inconsistency:
+The approved customer workbook `Modbus_TCP_v1.3.xlsx` is the authoritative external Modbus/Metasys contract for this release.
 
-- the executable v1.3 runtime manifest declares the three customer status points at 1072, 1075 and 1078 as `FLOAT32`;
-- one later paragraph in `docs/telemetry/modbus-tcp-output.md` states that the v1.3 customer registry declares its three status fields as `UINT16`.
+Direct inspection of the workbook freezes:
 
-The accessible repository search did not expose the referenced authoritative `Modbus_TCP_v1.3.xlsx` workbook for direct inspection during this planning step.
+- Protocol: Modbus TCP;
+- production TCP port: 502;
+- Access: Read Only;
+- Function Code: 04 — Read Input Registers;
+- Addressing: 0-based / 4xxxx reference;
+- Data Type: IEEE-754 FLOAT32;
+- Registers per Point: 2;
+- Word Order: ABCD / High Word First;
+- Unit IDs: QDF-2 = 1, QDF-4 = 2, QDF-5 = 3;
+- circuit 00 = Entire QDF Total;
+- breakers 01-A..48-A = Feed A and 01-B..48-B = Feed B;
+- engineering units V / A / kW / kWh;
+- 388 base values per QDF and 1,164 base values total.
 
-Therefore P9 freezes the following safe rule:
+The workbook's Eltek Schedule also freezes the v1.3 extension addresses for every Unit ID:
 
-- **no datatype mutation is authorized by this hardening**;
-- BUILD/UAT must reconcile the runtime manifest, documentation and approved customer workbook before release;
-- until that reconciliation is completed, the currently executable manifest remains unchanged;
-- if the approved workbook proves a different datatype, that correction is treated as a separately reviewed customer-contract synchronization change, not a hidden consequence of telemetry-retention hardening.
+- 1024 Input A Rated Current;
+- 1027 Input A Voltage;
+- 1030 Input A Current;
+- 1033 Input A Power;
+- 1039 Input B Rated Current;
+- 1042 Input B Voltage;
+- 1045 Input B Current;
+- 1048 Input B Power;
+- 1054 Total Current;
+- 1057 Bus A Voltage;
+- 1060 Bus B Voltage;
+- 1063 Total Voltage;
+- 1066 Total Power;
+- 1069 Total Energy;
+- 1072 Communication Status;
+- 1075 Controller Alarm State;
+- 1078 Alarm Severity.
+
+Because the workbook declares the interface and extension as FLOAT32/two-register/high-word-first, the three status values at 1072/1075/1078 are **FLOAT32, no-units**, not UINT16.
+
+The workbook status value semantics are:
+
+- Communication Status: 0 OFFLINE / 1 LIVE / 2 STALE / 3 ERROR;
+- Controller Alarm State: 0 RESOLVED/CLEAR / 1 ACTIVE;
+- Alarm Severity: 0 NONE / 1 INFO / 2 WARNING / 3 CRITICAL.
+
+The current runtime manifest already declares these extension points as FLOAT32 at the workbook addresses. The contradictory UINT16 sentence in the repository documentation is a documentation defect and is corrected on this planning branch.
+
+Hardening rule: **the workbook is obeyed; telemetry/storage hardening may not reinterpret or mutate this wire contract.**
 
 ### 13.7 Engineering units remain frozen
 
@@ -6273,7 +6309,7 @@ These gates are conditional on archive policy.
 | B-14 | Sidecar restart hydration | Rebuilds from P2 without RAW/history scan and without fake freshness | ACTIVE BLOCKER |
 | B-15 | RAW retirement | FC04 values unchanged solely due to RAW drop | ACTIVE BLOCKER |
 | B-16 | Wire regression artifact | Frozen map diff has zero unapproved changes | RELEASE BLOCKER |
-| B-17 | v1.3 status datatype | Approved workbook/runtime/docs reconciled; no silent FLOAT32/UINT16 drift | RELEASE BLOCKER |
+| B-17 | v1.3 workbook compliance | Runtime/docs match the approved `Modbus_TCP_v1.3.xlsx`: status points 1072/1075/1078 are FLOAT32/two-register/no-units with the workbook value codes; zero unapproved drift | RELEASE BLOCKER |
 
 Existing `verify-modbus-v1-3-contract.mjs`, Modbus unit tests and field/read-only certification scripts are retained as part of B-01..B-17 evidence.
 
@@ -6587,12 +6623,13 @@ The full P0-P11 plan was re-read adversarially against the current repository co
 9. **Archive VERIFIED vs COMMITTED — MEDIUM / FIXED.** REQUIRED archive is satisfied only after verification plus durable final manifest/catalog commit.
 10. **Permanent-history sizing horizon — MEDIUM / FIXED.** P10 horizon is a sizing/procurement horizon, never an implicit deletion date.
 
-Two intentionally unresolved external/deployment gates remain and MUST NOT be guessed:
+The P9/B-17 workbook gate is now **resolved**: the approved `Modbus_TCP_v1.3.xlsx` was inspected directly and confirms FLOAT32/two-register/high-word-first semantics for the v1.3 interface, including the three status points.
 
-- **P9/B-17:** approved customer workbook versus runtime/docs datatype reconciliation for the three v1.3 status points.
+One intentionally unresolved deployment gate remains and MUST NOT be guessed:
+
 - **P10/E-16/K-***: deployment measurements for production cadence/jitter, bytes/day, WAL/reserves and final LOW/HIGH/EMERGENCY thresholds.
 
-These are explicit release/activation gates rather than internal architectural contradictions. After the corrections above, no known P0-P11 rule authorizes silent Energy reset, double integration, lost acknowledged MQTT projection, CANONICAL RAW retirement without replacement, or unreviewed Modbus wire drift.
+This is an explicit activation gate rather than an internal architectural contradiction. After the corrections above, no known P0-P11 rule authorizes silent Energy reset, double integration, lost acknowledged MQTT projection, CANONICAL RAW retirement without replacement, or unreviewed Modbus wire drift.
 
 ## 16. Delivery sequence
 

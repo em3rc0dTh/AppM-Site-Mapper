@@ -5839,27 +5839,667 @@ P10 is implementation-ready only if these scenarios have deterministic expected 
 13. Capacity profile is versioned and continuously reconciled with observed growth.
 14. P6 ACTIVE requires an approved P10 capacity profile.
 
-## 15. P11 — Acceptance gates
 
-The hardening is not eligible for destructive ACTIVE mode until all are demonstrated:
+## 15. P11 — Acceptance Gates
 
-1. duplicate samples do not double-count energy;
-2. out-of-order samples do not corrupt lifetime;
-3. >120 s gaps do not invent consumption;
-4. restart preserves lifetime;
-5. calibration changes remain historically attributable;
-6. RAW removal does not change latest state;
-7. RAW removal does not change Modbus/Metasys current values;
-8. 2025-style old historical queries work after RAW removal;
-9. V/I/P hourly min/max/avg remain queryable after RAW removal;
-10. energy hourly/daily/monthly reconciliation passes;
-11. topology moves do not rewrite historical parent attribution;
-12. archive checksum/readback passes before destructive action;
-13. Guardian stops at LOW WATER;
-14. Guardian never deletes a period lacking a verified surviving representation;
-15. emergency behavior raises an explicit alarm/audit event;
-16. existing 24h/7d/15d/1M functionality remains compatible;
-17. new 1Y/from-to query behavior is certified before UI exposure.
+**P11 status:** planned/frozen for implementation design. P11 defines the certification contract for enabling the hardening. Passing application tests alone is insufficient; destructive RAW retirement remains disabled until every blocking gate applicable to the deployment has objective evidence.
+
+### 15.1 Certification states
+
+The hardening progresses through these certification states:
+
+```text
+NOT_READY
+  -> SHADOW_CERTIFIED
+  -> READ_PRIMARY_CERTIFIED
+  -> RETENTION_DRY_RUN_CERTIFIED
+  -> ACTIVE_RETENTION_CERTIFIED
+```
+
+**NOT_READY**
+
+Implementation exists or is under development, but one or more mandatory semantic/data gates have not passed.
+
+**SHADOW_CERTIFIED**
+
+- P1/P2/P3 structures are populated in shadow;
+- legacy path remains primary;
+- old/new comparisons are running;
+- no destructive retention is allowed.
+
+**READ_PRIMARY_CERTIFIED**
+
+- P2/P4 new read paths are primary;
+- migration/backfill/reconciliation gates pass for the certified range;
+- legacy RAW still exists for rollback.
+
+**RETENTION_DRY_RUN_CERTIFIED**
+
+- P6 Guardian can evaluate pressure/candidates/gates correctly;
+- P7/P8 lifecycle/archive behavior is validated;
+- DRY_RUN produces correct retirement plans;
+- no RAW is deleted.
+
+**ACTIVE_RETENTION_CERTIFIED**
+
+- destructive lab/UAT retention gates pass;
+- P9 wire compatibility passes;
+- P10 capacity profile is approved;
+- Guardian ACTIVE may be enabled for certified datasets/ranges only.
+
+### 15.2 Gate severities
+
+Every gate has one of three severities.
+
+**ACTIVE BLOCKER**
+
+Failure prevents P6 ACTIVE and any RAW destruction.
+
+**RELEASE BLOCKER**
+
+Failure prevents production release of the hardening even when the failed condition is not directly destructive.
+
+**CONDITIONAL**
+
+Required only when the corresponding feature/policy is enabled, for example COLD policy REQUIRED.
+
+No ACTIVE BLOCKER may be waived by a runtime flag.
+
+An unresolved ACTIVE BLOCKER may be explicitly documented as an accepted limitation only by keeping Guardian in OBSERVE/DRY_RUN; it does not become a PASS.
+
+### 15.3 Result states
+
+Each gate result is one of:
+
+- `PASS`;
+- `FAIL`;
+- `BLOCKED` — test could not be executed because a prerequisite/environment is missing;
+- `NOT_APPLICABLE` — only where the gate's applicability rule explicitly permits it.
+
+`BLOCKED` is not PASS.
+
+`NOT_APPLICABLE` requires recorded rationale.
+
+### 15.4 Acceptance evidence bundle
+
+Every certification run produces a durable evidence bundle containing at least:
+
+- `acceptance_run_id`;
+- Git commit SHA;
+- schema/migration version;
+- PostgreSQL version;
+- Timescale extension/image version;
+- Guardian version;
+- P10 capacity-profile ID/version;
+- P7 archive-profile ID when applicable;
+- environment/site ID;
+- UTC start/end timestamps;
+- exact test/gate IDs executed;
+- commands or harness versions;
+- machine-readable results;
+- before/after fingerprints/checksums where applicable;
+- relevant row counts/ranges;
+- Modbus registry/hash and customer contract version;
+- failure logs;
+- operator/automation identity;
+- final certification state.
+
+A screenshot alone is never sufficient evidence for a destructive-retention gate.
+
+### 15.5 Existing regression baseline that must continue to pass
+
+The implementation must retain and extend the current repository regression baseline rather than replacing it.
+
+Existing useful evidence includes:
+
+- `infra/telemetry-store/snmp_atomic_integration.py`
+  - transaction rollback;
+  - exact replay/idempotency;
+  - conflicting replay/tamper;
+  - concurrent replica serialization;
+  - monotonic/out-of-order rejection.
+- `infra/telemetry-store/test_entity_history.py`
+  - legacy history-window behavior;
+  - latest-entity independent points;
+  - bounded SNMP trapezoidal energy;
+  - durable SNMP energy read without history scan.
+- `infra/modbus-tcp/server.test.mjs`
+  - 96-position map;
+  - FC04;
+  - FLOAT32 order;
+  - kW conversion;
+  - source isolation;
+  - stale/missing behavior;
+  - QDF total registers;
+  - v1.3 extension status encoding.
+- `infra/modbus-tcp/point-registry.test.mjs`
+  - immutable registry;
+  - quality codes;
+  - stale/invalid/zero semantics;
+  - FC04 base + extension.
+- `scripts/operations/verify-modbus-v1-3-contract.mjs`
+  - Unit IDs;
+  - 1,164 base points;
+  - exact base/extension addresses;
+  - FLOAT32;
+  - FC04;
+  - workbook contract metadata.
+- `scripts/operations/certify-modbus-cb01.mjs`
+  - live FC04 tuple against recent accepted breaker telemetry.
+
+P11 adds new hardening-specific tests around these existing contracts.
+
+### 15.6 Test environments
+
+Certification uses distinct environments.
+
+**UNIT/CI**
+
+- deterministic pure/domain tests;
+- no production data;
+- validates transition algebra, merge algebra, query planning and wire encoding.
+
+**INTEGRATION**
+
+- disposable PostgreSQL/Timescale;
+- real transactions/chunks/rollups;
+- injected duplicates, gaps, crashes and concurrency.
+
+**MIGRATION SHADOW**
+
+- copy/snapshot or authorized representative retained telemetry;
+- backfill and legacy/new reconciliation;
+- no RAW deletion.
+
+**DESTRUCTIVE LAB**
+
+- disposable dataset/storage;
+- real chunk retirement;
+- simulated HIGH/EMERGENCY pressure;
+- archive/restore drills;
+- never production-only evidence.
+
+**FIELD/UAT**
+
+- commissioned field identities/configuration;
+- read-only/controlled operational validation;
+- customer/OT wire contract;
+- no destructive test against irreplaceable field RAW unless an explicitly approved disposable range/environment is provided.
+
+### 15.7 P1 — Canonical Energy gates
+
+| ID | Gate | Expected result | Severity |
+| --- | --- | --- | --- |
+| E-01 | First valid sample | Establishes anchor; lifetime does not gain a fabricated prior interval | ACTIVE BLOCKER |
+| E-02 | Normal valid interval | Trapezoidal delta is added exactly once using actual integration timestamps | ACTIVE BLOCKER |
+| E-03 | Exact replay | Second delivery changes neither lifetime nor interval count | ACTIVE BLOCKER |
+| E-04 | Conflicting replay | Conflict/tamper is raised; lifetime/cursor unchanged | ACTIVE BLOCKER |
+| E-05 | Out-of-order event | Cannot move integration cursor or lifetime backward/forward | ACTIVE BLOCKER |
+| E-06 | Gap greater than profile max | No consumption is invented; gap/coverage loss recorded; new sample re-anchors | ACTIVE BLOCKER |
+| E-07 | Invalid/missing V or I | No interval bridged across invalid anchor | ACTIVE BLOCKER |
+| E-08 | Explicit valid zero | Zero remains valid and participates in integration semantics | RELEASE BLOCKER |
+| E-09 | Calibration boundary | No cross-calibration trapezoid; lifetime remains continuous | ACTIVE BLOCKER |
+| E-10 | Source replacement | New epoch/source anchor; lifetime not reset or double-counted | ACTIVE BLOCKER |
+| E-11 | Process restart | Durable lifetime and anchor restore exactly | ACTIVE BLOCKER |
+| E-12 | Missing durable state with prior history | State becomes reconciliation-required; no silent zero | ACTIVE BLOCKER |
+| E-13 | Concurrent ingestion | Serialized result equals one canonical ordered stream | ACTIVE BLOCKER |
+| E-14 | Future authority failover if enabled | Exactly one active authority; no overlap/double count | CONDITIONAL |
+| E-15 | Future meter reset/rollover if enabled | Logical lifetime remains non-decreasing via epoch/offset | CONDITIONAL |
+
+Numeric evidence must compare expected delta to canonical persisted delta/lifetime using an explicitly recorded Float64/NUMERIC tolerance, not a business percentage such as +/-5%.
+
+### 15.8 P2 — Durable Current State gates
+
+| ID | Gate | Expected result | Severity |
+| --- | --- | --- | --- |
+| C-01 | Normal current update | Durable Current State and runtime cache converge | ACTIVE BLOCKER |
+| C-02 | Partial packet | Omitted metrics keep independent prior values/timestamps | RELEASE BLOCKER |
+| C-03 | Older packet | Cannot roll a current metric backward | ACTIVE BLOCKER |
+| C-04 | Explicit invalid newer metric | Old numeric value is not exposed as currently VALID | RELEASE BLOCKER |
+| C-05 | Valid zero | Zero remains VALID while fresh | RELEASE BLOCKER |
+| C-06 | App restart | Current state hydrates without historical RAW query | ACTIVE BLOCKER |
+| C-07 | Long restart/outage | Original timestamps survive and correctly become STALE/OFFLINE | ACTIVE BLOCKER |
+| C-08 | Delete eligible RAW | Current values/timestamps remain unchanged | ACTIVE BLOCKER |
+| C-09 | History store unavailable | Already-persisted current state remains readable | ACTIVE BLOCKER |
+| C-10 | Current-state store unavailable | Explicit degraded fault; no silent old-history fallback | ACTIVE BLOCKER |
+| C-11 | Breaker topology move | Stable breaker current follows identity; historical parent is unchanged | RELEASE BLOCKER |
+| C-12 | Breaker replacement | New identity does not inherit old current state implicitly | ACTIVE BLOCKER |
+| C-13 | Energy projection | P2 Energy exactly reflects committed P1 lifetime; no independent integration | ACTIVE BLOCKER |
+| C-14 | Guardian pressure | Current State tables are never selected as retirement candidates | ACTIVE BLOCKER |
+
+### 15.9 P3 — Permanent Rollup gates
+
+| ID | Gate | Expected result | Severity |
+| --- | --- | --- | --- |
+| R-01 | Stable signal | first=last=min=max=avg; variance approximately zero | RELEASE BLOCKER |
+| R-02 | Variable signal | min/max/stddev preserve intra-bucket variation | RELEASE BLOCKER |
+| R-03 | Unequal hourly counts | DAILY avg uses merged counts/sums, never AVG(hourly avg) | ACTIVE BLOCKER |
+| R-04 | Statistical composition | HOURLY -> DAILY -> MONTHLY moments reconcile | ACTIVE BLOCKER |
+| R-05 | Energy boundary crossing | Interval is split at UTC boundary; pieces sum to original delta | ACTIVE BLOCKER |
+| R-06 | Gap | covered_seconds/gap evidence preserved; missing not reported as measured zero | ACTIVE BLOCKER |
+| R-07 | Calibration/source/epoch boundary | Separate provenance segment; incompatible evidence not silently merged | ACTIVE BLOCKER |
+| R-08 | Topology move inside bucket | Historical parent segments remain attributable | ACTIVE BLOCKER |
+| R-09 | Energy reconciliation | lifetime_end = lifetime_start + accepted delta + explicit adjustment within numeric tolerance | ACTIVE BLOCKER |
+| R-10 | HOURLY persistence | Old period retains first/last/min/max/avg/stddev/count/quality/energy after RAW deletion | ACTIVE BLOCKER |
+| R-11 | QDF E1 certified aggregate | Eligibility/feeds/energy remain reproducible after underlying RAW deletion | ACTIVE BLOCKER |
+| R-12 | Late after FROZEN | Frozen history is not silently mutated | ACTIVE BLOCKER |
+| R-13 | No fabricated detail | Deleted 5-minute RAW is not recreated as fake sub-hour points | RELEASE BLOCKER |
+
+### 15.10 P4 — Historical Query gates
+
+| ID | Gate | Expected result | Severity |
+| --- | --- | --- | --- |
+| Q-01 | 24h all RAW | Fine response with truthful tier/resolution metadata | RELEASE BLOCKER |
+| Q-02 | 24h crosses retired RAW | One consistent HOURLY response, not mixed fake density | ACTIVE BLOCKER |
+| Q-03 | RAW/HOURLY seam | No duplicate/missing bucket and no energy double count | ACTIVE BLOCKER |
+| Q-04 | 7d / 15d | Compatibility behavior remains functional | RELEASE BLOCKER |
+| Q-05 | 1M | Hourly or daily selected by budget and reported honestly | RELEASE BLOCKER |
+| Q-06 | 1Y | DAILY works without RAW | RELEASE BLOCKER |
+| Q-07 | Arbitrary multi-year | AUTO selects finest valid resolution within point budget | RELEASE BLOCKER |
+| Q-08 | Explicit too-fine request | Resolution unavailable/degraded; no interpolation | ACTIVE BLOCKER |
+| Q-09 | Partial coarse boundaries | Exactness flag false; no false exact partial energy | ACTIVE BLOCKER |
+| Q-10 | Known gap | Gap remains gap, not zero | ACTIVE BLOCKER |
+| Q-11 | Historical topology | Parent attribution uses historical provenance | ACTIVE BLOCKER |
+| Q-12 | COLD present/offline | Normal online query does not depend on COLD | RELEASE BLOCKER |
+| Q-13 | Before/after RAW retirement | Same query is semantically equivalent at permanent supported resolution | ACTIVE BLOCKER |
+| Q-14 | Migration not ready | HISTORY_NOT_READY/explicit fault instead of misleading partial truth | ACTIVE BLOCKER |
+
+### 15.11 P5 — Migration and Backfill gates
+
+| ID | Gate | Expected result | Severity |
+| --- | --- | --- | --- |
+| M-01 | T0 cutover | pre-T0 backfill and post-T0 native writes do not overlap/double-count | ACTIVE BLOCKER |
+| M-02 | Migration restart | Resume from durable watermark without duplicate target rows | ACTIVE BLOCKER |
+| M-03 | Same run rerun | Idempotent result | ACTIVE BLOCKER |
+| M-04 | Insufficient disk headroom | Migration refuses destructive shortcut and stops safely | ACTIVE BLOCKER |
+| M-05 | P2 seed | Original metric timestamps preserved | RELEASE BLOCKER |
+| M-06 | BFDB lifetime provenance | Only explicitly Site Mapper-derived/proven evidence promoted | ACTIVE BLOCKER |
+| M-07 | Numeric legacy energy without provenance | Not silently adopted as canonical lifetime | ACTIVE BLOCKER |
+| M-08 | SNMP durable baseline | Promoted/cross-validated without second integration | ACTIVE BLOCKER |
+| M-09 | Legacy energy reset | Detected; reconstructed/segmented or reconciliation-required | ACTIVE BLOCKER |
+| M-10 | Historical calibration | Recorded values preserved; current calibration not projected backward | ACTIVE BLOCKER |
+| M-11 | Historical topology | Backfill does not rewrite old parent IDs | ACTIVE BLOCKER |
+| M-12 | Unknown identity | Stays ambiguous/non-certified | ACTIVE BLOCKER |
+| M-13 | HOURLY backfill | Deterministic/reconciled against selected RAW periods | ACTIVE BLOCKER |
+| M-14 | DAILY/MONTHLY composition | Matches direct validation within defined tolerance | ACTIVE BLOCKER |
+| M-15 | New-read shadow | Legacy vs router agree at same resolution within gate-specific tolerances | ACTIVE BLOCKER |
+| M-16 | Read cutover rollback | Legacy read path can be restored before RAW retirement | RELEASE BLOCKER |
+| M-17 | End of P5 | RAW row/chunk count proves no destructive deletion occurred | ACTIVE BLOCKER |
+
+### 15.12 P6 — Storage Guardian gates
+
+| ID | Gate | Expected result | Severity |
+| --- | --- | --- | --- |
+| G-01 | NORMAL | No destructive action | ACTIVE BLOCKER |
+| G-02 | HIGH + eligible RAW | Oldest eligible chunks retire toward LOW/TARGET | ACTIVE BLOCKER |
+| G-03 | HIGH + no eligible RAW | BLOCKED/alarm; no deletion | ACTIVE BLOCKER |
+| G-04 | EMERGENCY + safe old RAW | Accelerated safe retirement within configured bounds | ACTIVE BLOCKER |
+| G-05 | EMERGENCY inside minimum RAW window | Only approved RAW-window breach; permanent representation still required; critical audit | ACTIVE BLOCKER |
+| G-06 | Unfrozen/protected range | Never selected | ACTIVE BLOCKER |
+| G-07 | Partially protected physical chunk | Whole chunk remains | ACTIVE BLOCKER |
+| G-08 | Unknown dataset | Protected by default | ACTIVE BLOCKER |
+| G-09 | industrial_observations | Protected under current contract | ACTIVE BLOCKER |
+| G-10 | Manual hold | Excludes candidate | ACTIVE BLOCKER |
+| G-11 | Two Guardian instances | Single destructive leader only | ACTIVE BLOCKER |
+| G-12 | Crash after retirement intent | Actual chunk state reconciled before retry | ACTIVE BLOCKER |
+| G-13 | Capacity probe unavailable | No destructive action | ACTIVE BLOCKER |
+| G-14 | DB/metadata health unavailable | Fail closed | ACTIVE BLOCKER |
+| G-15 | Post-drop P4/P1/P2 verification failure | Further retirement stops immediately | ACTIVE BLOCKER |
+| G-16 | Live ingest degrades | Guardian yields/pauses | RELEASE BLOCKER |
+| G-17 | LOW/TARGET reached | Loop stops; hysteresis works | ACTIVE BLOCKER |
+| G-18 | Cycle cap reached above HIGH | Exits safely and resumes later | RELEASE BLOCKER |
+| G-19 | Audit | Every destructive action has intent/result and before/after storage evidence | ACTIVE BLOCKER |
+
+### 15.13 P7 — COLD Archive gates
+
+These gates are conditional on archive policy.
+
+| ID | Gate | Expected result | Severity |
+| --- | --- | --- | --- |
+| A-01 | Policy NONE | No archive gate required for otherwise eligible RAW | CONDITIONAL |
+| A-02 | Policy OPTIONAL failure | Failure recorded; may retire only because policy is truly OPTIONAL | CONDITIONAL |
+| A-03 | Policy REQUIRED backend unavailable | RAW retained | ACTIVE BLOCKER when REQUIRED |
+| A-04 | Required target on same operational disk | Not accepted as final REQUIRED archive | ACTIVE BLOCKER when REQUIRED |
+| A-05 | Object readback checksum | Final stored bytes SHA-256 matches manifest | ACTIVE BLOCKER when REQUIRED |
+| A-06 | Parquet schema/footer | Readable and expected schema/version present | ACTIVE BLOCKER when REQUIRED |
+| A-07 | Row count/range | Equals frozen source cohort | ACTIVE BLOCKER when REQUIRED |
+| A-08 | Content probes | Deterministic rows/JSON/provenance match source | ACTIVE BLOCKER when REQUIRED |
+| A-09 | Catalog commit failure | RAW remains until archive is reconciled VERIFIED/COMMITTED | ACTIVE BLOCKER when REQUIRED |
+| A-10 | Restore drill | Isolated restore/export path can read verified archive | RELEASE BLOCKER when REQUIRED |
+| A-11 | Rehydration isolation | Does not change P1/P2/LIVE/Modbus | ACTIVE BLOCKER when rehydration is enabled |
+| A-12 | Archive later offline | Current/Lifetime/P4 permanent history remain operational | RELEASE BLOCKER |
+| A-13 | Staging low disk | Archive refuses before exhausting operational filesystem | ACTIVE BLOCKER when local staging is used |
+
+### 15.14 P8 — Timescale Lifecycle gates
+
+| ID | Gate | Expected result | Severity |
+| --- | --- | --- | --- |
+| T-01 | OPEN bucket | Refresh allowed; RAW protected | ACTIVE BLOCKER |
+| T-02 | FINALIZED bucket | Controlled refresh possible; RAW protected | RELEASE BLOCKER |
+| T-03 | VERIFIED not FROZEN | RAW still protected | ACTIVE BLOCKER |
+| T-04 | FROZEN range | Normal automatic/manual refresh excluded | ACTIVE BLOCKER |
+| T-05 | RAW_DROPPED range | Later scheduled refresh cannot erase permanent rollup | ACTIVE BLOCKER |
+| T-06 | Open-ended refresh policy | Detected/rejected; Guardian ACTIVE pauses | ACTIVE BLOCKER |
+| T-07 | Manual refresh over dropped range | Rejected by lifecycle guard | ACTIVE BLOCKER |
+| T-08 | Lower-tier dependency incomplete | DAILY/MONTHLY cannot freeze | ACTIVE BLOCKER |
+| T-09 | Refresh job failure | Watermark stops and RAW remains | ACTIVE BLOCKER |
+| T-10 | Policy drift | Safety becomes DEGRADED; P6 ACTIVE pauses | ACTIVE BLOCKER |
+| T-11 | Drop ordering | Refresh exclusion verified before destructive drop | ACTIVE BLOCKER |
+| T-12 | DB restore | Guardian returns to OBSERVE until lifecycle reconciliation passes | ACTIVE BLOCKER |
+| T-13 | Timescale version | Exact PostgreSQL/Timescale version pinned and lifecycle UAT passed | RELEASE BLOCKER |
+| T-14 | industrial_observations | No destructive policy applied | ACTIVE BLOCKER |
+
+### 15.15 P9 — Modbus / Metasys gates
+
+| ID | Gate | Expected result | Severity |
+| --- | --- | --- | --- |
+| B-01 | Base register map | 96 breaker offsets + totals remain byte/address compatible | RELEASE BLOCKER |
+| B-02 | Unit IDs | QDF-2/4/5 remain 1/2/3 | RELEASE BLOCKER |
+| B-03 | FC04/read-only | No customer wire write path introduced | RELEASE BLOCKER |
+| B-04 | FLOAT32 | Same value produces same high-word-first bytes | RELEASE BLOCKER |
+| B-05 | kW conversion | Internal W publishes W/1000 | RELEASE BLOCKER |
+| B-06 | Breaker Energy | Publishes P1 lifetime; Modbus does not integrate | ACTIVE BLOCKER |
+| B-07 | Base total Energy | Complete unique-breaker lifetime sum remains at 774 | RELEASE BLOCKER |
+| B-08 | Extension Total Energy | Durable Site Mapper SNMP energy remains at 1069 | RELEASE BLOCKER |
+| B-09 | Missing zero policy | Existing zero behavior unchanged when configured | RELEASE BLOCKER |
+| B-10 | Exception policy | Existing exception-04 behavior unchanged when configured | RELEASE BLOCKER |
+| B-11 | Quality codes | 0..5 semantics unchanged | RELEASE BLOCKER |
+| B-12 | Registry immutability | Published points cannot drift under same version | RELEASE BLOCKER |
+| B-13 | Calibration | Exactly one upstream calibration; no sidecar factor | RELEASE BLOCKER |
+| B-14 | Sidecar restart hydration | Rebuilds from P2 without RAW/history scan and without fake freshness | ACTIVE BLOCKER |
+| B-15 | RAW retirement | FC04 values unchanged solely due to RAW drop | ACTIVE BLOCKER |
+| B-16 | Wire regression artifact | Frozen map diff has zero unapproved changes | RELEASE BLOCKER |
+| B-17 | v1.3 status datatype | Approved workbook/runtime/docs reconciled; no silent FLOAT32/UINT16 drift | RELEASE BLOCKER |
+
+Existing `verify-modbus-v1-3-contract.mjs`, Modbus unit tests and field/read-only certification scripts are retained as part of B-01..B-17 evidence.
+
+### 15.16 P10 — Capacity gates
+
+| ID | Gate | Expected result | Severity |
+| --- | --- | --- | --- |
+| K-01 | 24h representative measurement | Reproducible row/byte/WAL growth measured | ACTIVE BLOCKER |
+| K-02 | Extended representative measurement | Chunk/maintenance variability captured | RELEASE BLOCKER |
+| K-03 | Burst/worst test | Peak certified growth measured | ACTIVE BLOCKER |
+| K-04 | Permanent history fit | Design horizon + protected data + reserves fit even before RAW guarantee | ACTIVE BLOCKER |
+| K-05 | RAW guarantee | Certified G_RAW x minimum RAW window fits | ACTIVE BLOCKER |
+| K-06 | Reaction reserve | HIGH leaves room for Guardian/archive/ingest reaction | ACTIVE BLOCKER |
+| K-07 | Threshold derivation | LOW < HIGH < EMERGENCY and absolute-free-byte guards proven | ACTIVE BLOCKER |
+| K-08 | Compression | Only measured ratio used if enabled | RELEASE BLOCKER |
+| K-09 | GB/GiB | Capacity report uses canonical bytes and does not overstate disk | RELEASE BLOCKER |
+| K-10 | Capacity profile | Versioned/approved profile exists and is bound to deployment | ACTIVE BLOCKER |
+| K-11 | Guardian mode before profile | Remains OBSERVE | ACTIVE BLOCKER |
+| K-12 | Capacity drift | Observed growth can mark model DRIFTED and trigger recalculation/alarm | RELEASE BLOCKER |
+
+### 15.17 Cross-contract destructive certification
+
+Before the **first** real RAW chunk can be retired in any environment, one end-to-end destructive certification must prove the complete chain:
+
+```text
+accepted telemetry
+-> P1 lifetime
+-> P2 current
+-> P3 permanent rollup
+-> P4 historical query
+-> P5 verified/frozen watermark
+-> P7 archive if required
+-> P8 refresh exclusion
+-> P6 retirement intent
+-> actual RAW chunk drop
+-> P4 old-history query still passes
+-> P1 lifetime unchanged
+-> P2 current unchanged
+-> P9 Modbus unchanged
+-> P6 retirement result/audit
+```
+
+This is the canonical **RAW RETIREMENT GOLDEN PATH**.
+
+A unit test proving each component separately does not replace this end-to-end gate.
+
+### 15.18 Golden-path before/after evidence
+
+For the selected disposable historical cohort, capture BEFORE:
+
+- exact physical RAW chunk/range;
+- RAW row counts;
+- P3 HOURLY/DAILY/MONTHLY fingerprints;
+- P1 lifetime per selected identities;
+- P2 current values/timestamps;
+- P4 representative history query responses;
+- Modbus FC04 representative decoded tuples;
+- filesystem free/used bytes;
+- archive manifest/checksum when required;
+- refresh policy/frontier;
+- lifecycle state.
+
+Execute one approved retirement action.
+
+Capture AFTER:
+
+- chunk absence;
+- permanent rollup fingerprints unchanged;
+- P1 lifetime unchanged;
+- P2 current unchanged;
+- P4 responses semantically equivalent at supported permanent resolution;
+- FC04 unchanged except natural freshness progression;
+- lifecycle becomes RAW_DROPPED;
+- filesystem re-measured;
+- audit result committed.
+
+Any unexplained mismatch is FAIL.
+
+### 15.19 Historical query compatibility matrix
+
+Before release, validate these user-visible ranges on representative identities/scopes:
+
+| Query | Recent RAW available | RAW retired | Required result |
+| --- | --- | --- | --- |
+| 24h | fine/raw when fully available | hourly fallback if required | compatible + truthful resolution |
+| 7d | hourly canonical response | hourly | compatible |
+| 15d | hourly | hourly | compatible |
+| 1M | hourly/daily by point budget | hourly/daily | compatible + metadata |
+| 1Y | daily | daily | certified |
+| from/to aligned | finest legal tier | permanent tier | correct |
+| from/to partial coarse | exact if fine evidence exists | marked non-exact if only coarse survives | no fabricated precision |
+
+For each query, verify missing/gaps remain gaps and Energy semantics are period-delta vs lifetime explicit.
+
+### 15.20 Hierarchy/UI acceptance matrix
+
+Retention hardening must be checked across every operational surface that consumes telemetry, not only the history API.
+
+At minimum verify representative:
+
+- breaker detail;
+- panel table;
+- Feed A/B presentation;
+- BDFB/QDF screen;
+- connection diagrams;
+- Power Path;
+- Workspace summaries;
+- historical charts;
+- QDF totals;
+- Metasys/Modbus.
+
+For each surface verify:
+
+- V;
+- effective/calibrated I;
+- P;
+- E semantic appropriate to the surface;
+- missing/zero/stale behavior;
+- no double counting;
+- topology identity;
+- restart recovery;
+- result after RAW retirement where applicable.
+
+UI layout styling is outside P11 unless the hardening changes the semantic value displayed.
+
+### 15.21 Failure injection matrix
+
+Certification must deliberately inject failures rather than only exercising happy paths.
+
+Required injected conditions include:
+
+- duplicate/replayed event;
+- conflicting replay;
+- out-of-order event;
+- invalid V/I;
+- >max-gap interval;
+- calibration boundary;
+- source replacement;
+- process crash before commit;
+- restart after commit;
+- rollup job failure;
+- migration/backfill interruption;
+- archive backend unavailable;
+- checksum mismatch;
+- Guardian lock contention;
+- storage probe unavailable;
+- HIGH with no eligible chunk;
+- accidental refresh-policy overlap;
+- post-drop verification failure;
+- Modbus sidecar restart;
+- database restore/lifecycle mismatch.
+
+The expected fail-safe behavior must itself PASS.
+
+### 15.22 Data-destruction authorization boundary
+
+The first production transition to Guardian ACTIVE requires an explicit recorded authorization referencing:
+
+- successful P11 acceptance run;
+- approved P10 capacity profile;
+- certified dataset allowlist;
+- minimum RAW window;
+- archive policy;
+- LOW/HIGH/EMERGENCY thresholds;
+- emergency-window-breach setting;
+- Guardian version;
+- Timescale/PostgreSQL pinned version.
+
+Without that authorization:
+
+`Guardian remains OBSERVE/DRY_RUN.`
+
+This authorization does not permit arbitrary manual deletion outside Guardian safety gates.
+
+### 15.23 Production rollout order
+
+Production rollout follows:
+
+1. deploy additive P1/P2/P3 schema/runtime with Guardian OBSERVE;
+2. dual-write/shadow;
+3. execute P5 backfill;
+4. certify P1/P2/P3;
+5. enable P4 shadow;
+6. switch P4/P2 reads primary;
+7. soak with RAW intact;
+8. certify P7 archive when required;
+9. certify P8 lifecycle/refresh frontier;
+10. approve P10 capacity profile;
+11. run Guardian DRY_RUN under real metadata;
+12. run destructive golden path in an approved disposable/staging/UAT environment;
+13. complete P9 field/customer wire regression;
+14. issue ACTIVE authorization;
+15. enable ACTIVE for allowlisted ranges;
+16. monitor first production retirement actions with heightened audit.
+
+No rollout step is skipped because previous unit tests were green.
+
+### 15.24 Immediate stop conditions after ACTIVE
+
+Guardian ACTIVE is automatically paused when any of these occur:
+
+- lifecycle policy drift;
+- Timescale refresh job health invalidates freeze readiness;
+- P4 post-drop verification failure;
+- P1/P2 consistency failure;
+- archive REQUIRED health failure affecting future candidates;
+- capacity probe unavailable;
+- capacity model marked DRIFTED beyond configured safe tolerance;
+- Guardian audit ledger failure;
+- unexpected dataset enters retirement scope;
+- pinned database/Timescale version changes without recertification.
+
+ACTIVE resumes only after the relevant gate is rerun successfully.
+
+### 15.25 Release deliverables from P11
+
+Hardening certification produces at least:
+
+- acceptance matrix with gate ID/status/evidence reference;
+- migration certification report from P5;
+- capacity report from P10;
+- Modbus wire regression report;
+- archive verification report when applicable;
+- lifecycle/Timescale policy report;
+- Guardian DRY_RUN report;
+- destructive golden-path report;
+- unresolved exception list;
+- final go/no-go decision.
+
+These engineering artifacts may feed the client-facing System Validation Report/UAT package, but P11 itself is the engineering certification contract.
+
+### 15.26 Final go/no-go rule
+
+**GO — ACTIVE_RETENTION_CERTIFIED** requires:
+
+- every applicable ACTIVE BLOCKER = PASS;
+- every RELEASE BLOCKER = PASS;
+- every CONDITIONAL required by enabled features = PASS;
+- no unresolved P1/P2/P3/P4 semantic mismatch;
+- no unapproved Modbus wire drift;
+- approved capacity profile;
+- approved destructive authorization.
+
+Otherwise:
+
+**NO-GO**
+
+with Guardian remaining OBSERVE or DRY_RUN.
+
+### 15.27 Minimum non-negotiable acceptance set
+
+Regardless of optional features, these conditions can never be omitted:
+
+1. duplicate samples do not double-count Energy;
+2. out-of-order samples cannot corrupt lifetime/current state;
+3. gaps do not invent consumption;
+4. restart preserves P1 lifetime;
+5. restart restores P2 Current State without making it fresh;
+6. calibration boundaries remain attributable;
+7. RAW removal does not change Current State;
+8. RAW removal does not change P1 lifetime;
+9. RAW removal does not change Modbus/Metasys current values;
+10. old historical queries remain available from permanent tiers;
+11. hourly V/I/P statistics remain after RAW deletion;
+12. hourly/daily/monthly Energy reconciles;
+13. topology changes do not rewrite historical attribution;
+14. Guardian never retires a range lacking verified permanent representation;
+15. FROZEN/RAW_DROPPED history cannot be destroyed by a later Timescale refresh;
+16. HIGH/LOW/EMERGENCY behavior preserves required absolute free-space reserves;
+17. current 24h/7d/15d/1M behavior remains compatible;
+18. 1Y/from-to behavior is certified before UI release;
+19. Modbus frozen addresses/Unit IDs/FC04/FLOAT32/units remain unchanged;
+20. P6 ACTIVE is impossible without an approved P10 capacity profile and P11 evidence bundle.
+
+### 15.28 P11 frozen invariants
+
+1. Green unit tests alone never authorize destructive retention.
+2. Every destructive behavior has an integration/end-to-end gate.
+3. BLOCKED is not PASS.
+4. ACTIVE BLOCKERS cannot be bypassed by configuration.
+5. Acceptance evidence is versioned and tied to exact code/schema/database/capacity profiles.
+6. Legacy regression tests remain part of the baseline.
+7. Failure injection is mandatory.
+8. One RAW Retirement Golden Path must prove the complete P1-P10 chain.
+9. Customer/OT Modbus compatibility is a release gate, not an assumption.
+10. Capacity certification is a destructive-activation prerequisite.
+11. Production ACTIVE requires explicit authorization after successful gates.
+12. Any lifecycle/capacity/persistence drift can automatically revoke ACTIVE eligibility.
+13. No destructive test is performed against irreplaceable production evidence merely to prove the mechanism.
+14. The default fail-safe outcome of uncertainty is preserve RAW and stop retirement.
 
 ## 16. Delivery sequence
 

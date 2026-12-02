@@ -185,6 +185,56 @@ export class HttpTelemetryStore implements TelemetryHistoryWriter {
     }
   }
 
+  async projectCanonicalSample(
+    sample: TelemetrySample,
+    maxIntegrationGapSeconds: number,
+  ): Promise<TelemetrySample> {
+    if (
+      sample.protocol !== 'BFDB' ||
+      !Number.isFinite(maxIntegrationGapSeconds) ||
+      maxIntegrationGapSeconds < 1
+    ) {
+      throw new Error('INVALID_CANONICAL_PROJECTION');
+    }
+
+    try {
+      const response = await fetch(`${this.baseUrl.replace(/\/$/, '')}/canonical-sample`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(this.accessToken ? { authorization: `Bearer ${this.accessToken}` } : {}),
+        },
+        body: JSON.stringify({ entitySample: sample, maxIntegrationGapSeconds }),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      const body = (await response.json()) as {
+        error?: string;
+        sample?: TelemetrySample;
+        accepted?: number;
+      };
+      if (!response.ok) {
+        throw new Error(
+          response.status === 409 && body.error
+            ? body.error
+            : `CANONICAL_SAMPLE_HTTP_${response.status}`,
+        );
+      }
+      if (!body.sample || body.sample.protocol !== 'BFDB') {
+        throw new Error('CANONICAL_SAMPLE_INVALID_ACK');
+      }
+      this.writes += 1;
+      this.rowsAccepted += Number.isInteger(body.accepted) ? (body.accepted ?? 0) : 0;
+      this.lastWriteAt = new Date().toISOString();
+      this.lastError = null;
+      return body.sample;
+    } catch (error) {
+      this.failures += 1;
+      this.lastError = error instanceof Error ? error.message : 'unknown';
+      throw error;
+    }
+  }
+
   async writeDurable(sample: TelemetrySample): Promise<void> {
     const body = { ...serializeTelemetryStoreSample(sample), entitySample: sample };
 

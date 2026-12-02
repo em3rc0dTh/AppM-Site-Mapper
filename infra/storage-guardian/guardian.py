@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 import psycopg
 from psycopg.types.json import Jsonb
 from pymongo import MongoClient
+from capacity import CapacityError, observe_if_due
 
 
 UTC = timezone.utc
@@ -877,6 +878,10 @@ def cycle():
 
         try:
             _reconcile_unfinished_intents(conn)
+            try:
+                observe_if_due(dsn, storage_path, storage_domain)
+            except CapacityError as error:
+                raise GuardianBlocked(f"CAPACITY_DRIFT_OBSERVATION_FAILED:{error}") from error
             profile = load_profile(conn, storage_domain)
             previous = conn.execute(
                 """

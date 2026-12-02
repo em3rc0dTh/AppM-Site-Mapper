@@ -2098,8 +2098,10 @@ Before schema population:
 8. identify historical gaps and suspicious timestamp discontinuities;
 9. identify monotonic decreases/resets in existing accumulated energy;
 10. identify periods whose provenance cannot prove Site Mapper-derived P/E;
-11. record disk usage before migration;
-12. estimate temporary headroom required for target tables/indexes/backfill.
+11. inventory SOURCE CAPTURE retention/TTL policy, earliest `expiresAt`, current Mongo capture size and whether full-envelope archive is REQUIRED;
+12. inventory durable canonical-projection backlog/cursor state for profiled MQTT sources;
+13. record disk usage before migration;
+14. estimate temporary headroom required for target tables/indexes/backfill.
 
 If available headroom is insufficient to hold both legacy RAW and the new permanent structures during migration, migration stops before writing target data. P5 never solves low disk by prematurely deleting source evidence.
 
@@ -2124,13 +2126,23 @@ Existing APIs continue using their current source during this phase.
 
 At `T0`:
 
-- legacy RAW/history writes continue;
+- legacy CANONICAL RAW/history writes continue;
+- SOURCE CAPTURE continues under its existing durable capture path;
+- each profiled MQTT capture also leaves durable canonical-projection work until P1/P2 PostgreSQL commit succeeds;
 - P1 canonical energy progression is written in shadow;
 - P2 Current State is written in shadow;
 - current/open P3 hourly state is maintained;
 - migration metadata records `T0`.
 
-New writes use the P0/P1/P2 semantics immediately.
+For an existing identity whose historical lifetime baseline is not yet certified at `T0`, P1 enters `BASELINE_PENDING` rather than zero. Post-`T0` valid intervals are captured as a native delta-since-T0 segment with full anchors/provenance, but no canonical lifetime value is published to P2/Modbus until the historical baseline is certified.
+
+Once the baseline-at-T0 is proven, P1 atomically promotes:
+
+`canonical_lifetime = certified_baseline_at_T0 + all accepted post-T0 native deltas`
+
+without replaying or double-integrating those post-`T0` events.
+
+New writes use the P0/P1/P2 semantics immediately, but Energy read-primary eligibility remains blocked while required identities are `BASELINE_PENDING` or have undelivered canonical-projection work.
 
 No historical row before `T0` is mutated to make it look as if the new semantics had always existed.
 
@@ -2159,25 +2171,7 @@ A current Mongo topology match may help validate an identity, but it cannot over
 
 Backfill output is never grouped only by panel position or human-readable label.
 
-### 9.10 Phase M4 — Seed P2 Durable Current State
-
-Current State is seeded from the newest canonical evidence at or before `T0`, then naturally advanced by dual-write data after `T0`.
-
-Per identity/metric:
-
-1. collect the newest accepted candidate from canonical retained evidence;
-2. compare timestamps/provenance;
-3. merge metrics independently according to P2 rules;
-4. retain original observed/received timestamps;
-5. retain calibration/provenance metadata;
-6. reconcile Energy against the P1 baseline;
-7. mark the identity `CURRENT_STATE_READY`.
-
-The seed must not refresh timestamps.
-
-If a latest value is 30 minutes old at migration time, it remains 30 minutes old and may correctly evaluate as STALE/OFFLINE.
-
-### 9.11 Phase M5 — Reconstruct P1 Energy baseline
+### 9.10 Phase M4 — Establish P1 Energy baseline and T0 bridge
 
 Energy baseline reconstruction uses an evidence hierarchy.
 
@@ -2199,7 +2193,7 @@ Where durable/explicit accumulated state is incomplete, P5 may reconstruct accep
 
 - use recorded historical effective values;
 - use the historical real integration clock;
-- respect the applicable maximum gap;
+- respect the applicable historical maximum gap/profile;
 - do not bridge invalid/missing evidence;
 - do not retroactively apply new calibration;
 - preserve known source/calibration discontinuities.
@@ -2211,9 +2205,31 @@ Reconstruction uses stored historical `power_w` when its canonical provenance is
 If none of the above can establish a trustworthy baseline:
 
 - do not start at silent zero for an existing circuit;
-- mark `RECONCILIATION_REQUIRED`;
-- preserve the usable historical rollups that can still be proven;
+- keep `baseline_status=RECONCILIATION_REQUIRED`;
+- preserve post-`T0` accepted deltas separately;
+- preserve usable historical rollups that can still be proven;
 - require explicit repair/baseline approval before that identity is certified for lifetime continuity.
+
+For a `BASELINE_PENDING` identity, M4 must prove that every post-`T0` native transition is present exactly once before calculating the promoted lifetime. Any canonical projection backlog/ambiguity blocks promotion.
+
+### 9.11 Phase M5 — Seed P2 Durable Current State
+
+Current State is seeded from the newest canonical evidence at or before `T0`, then naturally advanced by dual-write/projection data after `T0`.
+
+Per identity/metric:
+
+1. collect the newest accepted candidate from canonical retained evidence;
+2. compare timestamps/provenance;
+3. merge metrics independently according to P2 rules;
+4. retain original observed/received timestamps;
+5. retain calibration/provenance metadata;
+6. expose Energy only when P1 baseline status is `CERTIFIED`; otherwise expose Energy as unavailable/reconciliation-required, never numeric zero;
+7. apply all newer post-`T0` canonical projection events idempotently;
+8. mark the identity `CURRENT_STATE_READY` only when required current metrics and applicable P1 Energy state are coherent.
+
+The seed must not refresh timestamps.
+
+If a latest value is 30 minutes old at migration time, it remains 30 minutes old and may correctly evaluate as STALE/OFFLINE.
 
 ### 9.12 Legacy energy reset detection
 
@@ -2915,11 +2931,12 @@ A RAW chunk/range is eligible only when ALL required conditions hold:
 5. P2 Current State does not depend on that RAW range;
 6. P4 queries for that range are certified to use permanent tiers;
 7. QDF/other contract-specific aggregates required for that range are preserved;
-8. archive policy is satisfied when archive is required;
-9. no active migration/backfill/reconciliation owns the range;
-10. no legal/operator/manual retention hold exists;
-11. no unresolved ambiguity/failure watermark exists;
-12. the whole physical chunk is eligible; no protected interval shares the same chunk.
+8. required archive policy is satisfied by a P7 `COMMITTED` archive catalog entry, not merely an uploaded/verified-but-uncommitted object;
+9. durable canonical-projection backlog for the affected source/range is empty and its cursor is reconciled;
+10. no active migration/backfill/reconciliation owns the range;
+11. no legal/operator/manual retention hold exists;
+12. no unresolved ambiguity/failure watermark exists;
+13. the whole physical chunk is eligible; no protected interval shares the same chunk.
 
 If any condition fails:
 
@@ -3008,6 +3025,13 @@ Tie-breaking is deterministic.
 Guardian does not prioritize a newer large chunk merely because it frees more bytes unless a future explicitly approved policy says otherwise.
 
 This keeps temporal RAW retention intuitive and maximizes the newest high-fidelity horizon.
+
+Retirement-hole rule:
+
+- If the affected P8 implementation relies on one rolling continuous-aggregate refresh frontier, Guardian uses a **contiguous retirement frontier** and MUST NOT leapfrog an older blocked/protected chunk to drop a newer one.
+- Non-contiguous CANONICAL RAW retirement is allowed only when P8 proves exact-range freeze/refresh exclusion for those holes.
+
+Thus a manual hold cannot accidentally create a refresh window that spans an already-dropped hole.
 
 ### 10.16 Control-loop algorithm
 
@@ -3416,31 +3440,25 @@ The implementation may package multiple Parquet files under one archive cohort m
 
 The archive contract must not depend on proprietary database backup format as its only representation.
 
-### 11.4 Full-fidelity meaning
+### 11.4 Full-fidelity meaning and archive source classes
 
-"Full fidelity" means preserving the complete retained RAW semantics required to reconstruct/export the archived source dataset, not merely V/I/P/E chart values.
+P7 distinguishes two archive payload classes.
 
-For `telemetry_samples`, archive at least:
+**CANONICAL RAW archive** preserves the complete canonical Timescale evidence needed to reconstruct/export the retired Site Mapper historical dataset.
 
-- all identity columns;
-- observed/received timestamps;
-- message ID;
-- state;
-- V/I/P/E fields;
-- raw current/calibration factor/calibration version;
-- any columns added by the schema version being archived.
+For `telemetry_samples`, archive at least all identity columns, observed/received timestamps, message ID, state, V/I/P/E fields, raw current/calibration factor/calibration version, and any columns added by that schema version.
 
-For `telemetry_entity_samples`, archive at least:
+For `telemetry_entity_samples`, archive at least target ID/type, source identity, binding ID, received timestamp and complete `sample` JSON semantic content.
 
-- target ID/type;
-- source identity;
-- binding ID;
-- received timestamp;
-- complete `sample` JSON semantic content.
+**SOURCE CAPTURE archive** is required when the customer/deployment requires original transport-envelope evidence. Canonical Timescale rows are not sufficient. The archive source must include the durable industrial capture record that actually holds the original envelope semantics (currently Mongo `industrial_events.envelopeJson` for captured events, plus related signal-history evidence where the archive profile requires it).
 
-For JSON/JSONB content, the archive preserves the complete semantic object. It does not need to reproduce PostgreSQL internal binary JSONB bytes or original MQTT wire byte ordering unless a separate raw-envelope contract explicitly requires that evidence.
+`industrial_observations` is a normalized signal series and is **not** a substitute for the original MQTT/SNMP envelope.
 
-Archive schema evolves versionedly; unknown/new source columns cannot be silently discarded.
+The current Mongo SOURCE CAPTURE has an independent TTL/retention mechanism (`INDUSTRIAL_RETENTION_DAYS`, default 90 days in current runtime). If SOURCE CAPTURE policy is `REQUIRED`, export must complete before `expiresAt`; P6 Timescale Guardian cannot stop or satisfy that TTL by keeping/dropping a Timescale chunk.
+
+For JSON/JSONB content, archive preserves the complete semantic object. Byte-identical wire payload preservation, if contractually required, must be declared separately in the archive profile.
+
+Archive schema evolves versionedly; unknown/new source columns/keys cannot be silently discarded.
 
 ### 11.5 Archive unit / cohort
 
@@ -3545,7 +3563,7 @@ Every archive cohort has a manifest containing at least:
 - compression codec;
 - file/object path/key;
 - per-file SHA-256 checksum;
-- manifest SHA-256 checksum or equivalent integrity envelope;
+- detached/catalog SHA-256 digest of the finalized manifest bytes (the manifest does not recursively contain its own digest);
 - created timestamp;
 - exporter version;
 - archive backend/target identity;
@@ -3554,7 +3572,7 @@ Every archive cohort has a manifest containing at least:
 - archive lifecycle status;
 - optional encryption metadata that does not expose secrets.
 
-A manifest becomes immutable after the archive reaches VERIFIED/COMMITTED status. Corrections create a new revision/archive ID.
+A manifest becomes immutable after the archive reaches `COMMITTED`. `VERIFIED` means object/content checks passed; `COMMITTED` additionally means the final manifest/catalog state is durable. Corrections create a new revision/archive ID.
 
 ### 11.10 Checksum authority
 
@@ -3610,9 +3628,9 @@ Preferred publication sequence:
 7. reopen final objects from the target backend;
 8. verify schema/count/checksum/content probes;
 9. publish final manifest;
-10. mark archive VERIFIED/COMMITTED.
+10. mark object/content checks `VERIFIED`, durably commit the final manifest/catalog, then mark the archive `COMMITTED`.
 
-Only step 10 can satisfy a P6 `ARCHIVE_REQUIRED` gate.
+Only `COMMITTED` can satisfy a P6 `ARCHIVE_REQUIRED` gate.
 
 ### 11.12 Deterministic extraction
 
@@ -4052,7 +4070,7 @@ OPEN
   -> FINALIZED
   -> VERIFIED
   -> FROZEN
-  -> ARCHIVED(optional)
+  -> ARCHIVE_COMMITTED(if policy requires)
   -> RAW_RETIREMENT_READY
   -> RAW_DROPPED
 ```
@@ -4083,9 +4101,9 @@ These are Site Mapper lifecycle states, not inferred only from Timescale job sta
 - automatic refresh may no longer target this range;
 - any future correction requires explicit reconciliation/versioned revision.
 
-**ARCHIVED(optional)**
+**ARCHIVE_COMMITTED(if policy requires)**
 
-- P7 archive requirement satisfied for the cohort when applicable.
+- P7 object/content verification passed and the final manifest/catalog is durably `COMMITTED`; OPTIONAL/NONE policies may skip this state according to policy.
 
 **RAW_RETIREMENT_READY**
 
@@ -4176,22 +4194,15 @@ It never moves backward automatically across FROZEN history.
 
 ### 12.8 Automatic refresh window rule
 
-For every continuous aggregate policy:
+For every continuous-aggregate/automatic refresh mechanism:
 
-`refresh_window_start > oldest RAW-retired boundary`
+`automatic refresh target range MUST be disjoint from every FROZEN or RAW_DROPPED range`
 
-or, equivalently, the automatic refresh range must never overlap any RAW-DROPPED period.
+The guard is range-based, not merely "later than the oldest retired timestamp".
 
-The exact offset values are deployment/lateness outputs, but policy relationships are mandatory.
+If the implementation uses a simple rolling `start_offset`, its oldest refreshable instant must be at or after the **newest end boundary** of the protected retired/frozen prefix for that aggregate.
 
-If:
-
-```text
-RAW retention boundary = now - R
-automatic refresh start = now - F
-```
-
-then Site Mapper requires the refresh window to remain strictly within RAW that still exists and is mutable.
+If RAW retirement contains holes because an old chunk is held/protected while a newer chunk is retired, a single rolling refresh window may cross a dropped hole. In that situation Site Mapper must either prohibit the leapfrog and keep a contiguous retirement frontier, or use a rollup/refresh implementation capable of exact-range exclusion and prove it in P11.
 
 No open-ended `start_offset = NULL` is allowed on a production continuous aggregate whose historical RAW is intentionally retired while its aggregate must survive.
 
@@ -4900,6 +4911,8 @@ P1/P2 make those breaker lifetime values durable; they do not create a second to
 
 The QDF total Energy register remains at offset 774.
 
+This circuit-00 value is an explicit **wire-compatibility current-scope sum** for the commissioned 96 QDF breaker positions. It is not the generic topology-parent lifetime definition from P0 and must not be reused to attribute historical energy across membership moves.
+
 ### 13.10 SNMP / Eltek extension Total Energy
 
 The current v1.3 extension publishes `TOTAL_ENERGY` at offset 1069 per Unit ID.
@@ -5329,7 +5342,7 @@ P3 permanent HOURLY/DAILY/MONTHLY means:
 
 Every deployment therefore declares a PERMANENT_HISTORY_DESIGN_HORIZON_YEARS value.
 
-The horizon is a customer/system-lifecycle parameter; P10 does not invent it.
+The horizon is a customer/system-lifecycle **sizing horizon**, not an automatic expiry date. Reaching the horizon does not authorize deletion of P3 permanent tiers; capacity must be expanded, the contract renewed, or a separately approved historical-tier migration must occur before the horizon is exhausted.
 
 If the actual contract requires truly unbounded retention, the architecture requires expandable storage, migration to a larger historical store, or another separately approved external/queryable tier. P10 does not silently add age-based deletion of P3 permanent history to make a finite disk appear infinite.
 
@@ -5362,6 +5375,8 @@ Equivalent reference load:
 - about 454,118,400 breaker rows/year.
 
 This is a LAB load/stress scenario, not a certified production cadence.
+
+The current field BFDB contract states a nominal 5-minute publisher cadence. If that is the commissioned production profile, P10 must model storage from measured 5-minute field behavior rather than the 20-second LAB circuit revisit. The same profile must satisfy the P1 integration-gap gate; storage cadence and Energy cadence cannot be certified independently.
 
 The current SNMP compose default is 30-second polling, but actual field feed count and cadence must be measured/configuration-certified separately.
 
@@ -5398,7 +5413,7 @@ Operational filesystem includes:
 - WAL;
 - temp/checkpoint/maintenance workspace;
 - Docker/runtime data sharing the same physical device;
-- Mongo/other co-resident services;
+- Mongo/other co-resident services, including SOURCE CAPTURE collections and their configured TTL/retention growth;
 - logs;
 - OS reserve.
 

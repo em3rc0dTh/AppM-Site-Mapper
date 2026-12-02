@@ -97,6 +97,7 @@ def _payload_hash(
     current_a,
     calibration_version,
     max_gap_seconds,
+    provenance,
 ):
     payload = {
         "energyIdentityId": energy_identity_id,
@@ -108,6 +109,7 @@ def _payload_hash(
         "calibrationVersion": calibration_version,
         "maxGapSeconds": max_gap_seconds,
         "authorityVersion": "SITE_MAPPER_VI_V1",
+        "provenance": provenance or {},
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
@@ -366,6 +368,7 @@ def project_energy(
     current_a,
     calibration_version,
     max_gap_seconds,
+    provenance=None,
 ):
     event_key = _event_key(sample, energy_identity_id, source_identity, integration_at)
     payload_hash = _payload_hash(
@@ -377,6 +380,7 @@ def project_energy(
         current_a,
         calibration_version,
         max_gap_seconds,
+        provenance,
     )
     power_w = (
         abs(voltage_v * current_a)
@@ -425,6 +429,9 @@ def project_energy(
     delta_kwh = None
     disposition = "FIRST_ANCHOR"
     should_advance = True
+    lifetime_before = lifetime
+    interval_start_at = None
+    interval_start_power_w = None
 
     if previous_at is not None and integration_at <= previous_at:
         disposition = "OUT_OF_ORDER"
@@ -445,6 +452,8 @@ def project_energy(
         elif previous_power is None:
             disposition = "INVALID_ANCHOR"
         elif delta_seconds > 0:
+            interval_start_at = previous_at
+            interval_start_power_w = abs(float(previous_power))
             delta_kwh = (
                 (abs(float(previous_power)) + abs(power_w))
                 / 2
@@ -467,8 +476,10 @@ def project_energy(
         INSERT INTO telemetry_energy_events (
           energy_identity_id, event_key, payload_hash, source_identity,
           integration_at, observed_at, received_at, power_w,
-          energy_delta_kwh, disposition, calibration_version
-        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+          energy_delta_kwh, disposition, calibration_version,
+          interval_start_at, interval_start_power_w,
+          lifetime_before_kwh, lifetime_after_kwh, provenance
+        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         """,
         (
             energy_identity_id,
@@ -482,6 +493,11 @@ def project_energy(
             delta_kwh,
             disposition,
             calibration_version,
+            interval_start_at,
+            interval_start_power_w,
+            lifetime_before,
+            lifetime,
+            Jsonb(provenance or {}),
         ),
     )
 
@@ -714,6 +730,12 @@ def _canonicalize_equipment_reported(conn, sample, max_gap_seconds):
         current["value"],
         calibration_version,
         max_gap_seconds,
+        {
+            "deviceId": _text(sample.get("entityId")),
+            "rawPointId": _text(sample.get("sourcePointId")),
+            "modbusPointId": _text(sample.get("modbusPointId")),
+            "targetType": "EQUIPMENT",
+        },
     )
     reported["powerW"] = {
         **_derived_metric(
@@ -775,6 +797,15 @@ def _canonicalize_breakers(conn, sample, max_gap_seconds):
             current["value"],
             calibration_version,
             max_gap_seconds,
+            {
+                "deviceId": _text(reading.get("deviceId")),
+                "shelfId": _text(reading.get("shelfId")),
+                "frameId": _text(reading.get("frameId")),
+                "panelId": _text(reading.get("panelId")),
+                "rawPointId": _text(reading.get("rawPointId")),
+                "modbusPointId": _text(reading.get("modbusPointId")),
+                "targetType": "EQUIPMENT",
+            },
         )
         metrics["powerW"] = _derived_metric(
             result["powerW"],

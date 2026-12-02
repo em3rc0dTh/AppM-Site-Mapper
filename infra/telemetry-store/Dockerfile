@@ -16,6 +16,7 @@ COPY init/008-historical-rollups.sql .
 COPY init/009-history-router.sql .
 COPY init/010-migration-ledger.sql .
 COPY init/011-storage-guardian.sql .
+COPY init/012-cold-archive.sql .
 
 EXPOSE 8080
 

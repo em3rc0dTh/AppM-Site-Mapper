@@ -2,6 +2,13 @@ from industrial import insert_industrial, query_industrial
 from canonical import CanonicalConflict, project_canonical_sample, query_current_samples, upsert_current_state
 from history_router import HistoryQueryError, parse_range, query_history as query_canonical_history, record_watermark
 from rollups import advance_lifecycle, materialize_coarse, materialize_hourly
+from lifecycle import (
+    LifecycleConflict,
+    archive_committed as lifecycle_archive_committed,
+    audit_safety as audit_lifecycle_safety,
+    freeze_range as freeze_lifecycle_range,
+    mark_retirement_ready,
+)
 from migration import (
     MigrationConflict,
     backfill_hourly,
@@ -823,7 +830,9 @@ class Handler(BaseHTTPRequestHandler):
             "/samples", "/snmp-batch", "/industrial-batch", "/canonical-sample",
             "/rollups/materialize", "/rollups/lifecycle",
             "/migration/start", "/migration/seed", "/migration/backfill",
-            "/migration/mode", "/migration/freeze", "/migration/complete"
+            "/migration/mode", "/migration/freeze", "/migration/complete",
+            "/lifecycle/freeze", "/lifecycle/archive",
+            "/lifecycle/ready", "/lifecycle/audit"
         ):
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
@@ -842,6 +851,74 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             payload = json.loads(self.rfile.read(length))
+            if urlparse(self.path).path == "/lifecycle/freeze":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid lifecycle freeze")
+                dataset = text_value(body.get("dataset"))
+                start = timestamp(body.get("from"))
+                end = timestamp(body.get("to"))
+                actor = text_value(body.get("actor"))
+                reason = text_value(body.get("reason")) or "P8 freeze barrier"
+                if not dataset or start is None or end is None:
+                    raise ValueError("invalid lifecycle freeze fields")
+                self.send_json(
+                    HTTPStatus.OK,
+                    freeze_lifecycle_range(
+                        DSN, dataset, start, end, actor=actor, reason=reason
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/lifecycle/archive":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid lifecycle archive")
+                lifecycle_id = text_value(body.get("lifecycleRangeId"))
+                archive_id = text_value(body.get("archiveId"))
+                actor = text_value(body.get("actor"))
+                if not lifecycle_id:
+                    raise ValueError("lifecycleRangeId required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    lifecycle_archive_committed(
+                        DSN,
+                        lifecycle_id,
+                        archive_id=archive_id,
+                        actor=actor,
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/lifecycle/ready":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid lifecycle ready")
+                lifecycle_id = text_value(body.get("lifecycleRangeId"))
+                storage_domain = (
+                    text_value(body.get("storageDomain")) or "timescale-primary"
+                )
+                actor = text_value(body.get("actor"))
+                if not lifecycle_id:
+                    raise ValueError("lifecycleRangeId required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    mark_retirement_ready(
+                        DSN,
+                        lifecycle_id,
+                        storage_domain=storage_domain,
+                        actor=actor,
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/lifecycle/audit":
+                body = record(payload) or {}
+                storage_domain = (
+                    text_value(body.get("storageDomain")) or "timescale-primary"
+                )
+                self.send_json(
+                    HTTPStatus.OK,
+                    audit_lifecycle_safety(DSN, storage_domain),
+                )
+                return
             if urlparse(self.path).path == "/migration/start":
                 body = record(payload)
                 if body is None:
@@ -999,7 +1076,13 @@ class Handler(BaseHTTPRequestHandler):
             elif not isinstance(payload, dict) or "entitySample" not in payload:
                 raise ValueError("invalid sample envelope")
             self.send_json(HTTPStatus.ACCEPTED, {"accepted": inserted})
-        except (SnmpBatchConflict, SnmpBatchOutOfOrder, CanonicalConflict, MigrationConflict) as error:
+        except (
+            SnmpBatchConflict,
+            SnmpBatchOutOfOrder,
+            CanonicalConflict,
+            MigrationConflict,
+            LifecycleConflict,
+        ) as error:
             self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
         except ValueError as error:
             self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})

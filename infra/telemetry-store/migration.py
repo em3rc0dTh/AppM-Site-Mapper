@@ -172,21 +172,46 @@ def get_run(conn, run_id, lock=False):
 def _certified_energy_state(conn, identity):
     row = conn.execute(
         """
-        SELECT baseline_status, energy_lifetime_kwh
+        SELECT baseline_status, energy_lifetime_kwh,
+          last_observed_at, last_integration_at, quality
         FROM telemetry_energy_state
         WHERE energy_identity_id = %s
         """,
         (identity,),
     ).fetchone()
-    return bool(row and row[0] == "CERTIFIED" and row[1] is not None)
+    if not row or row[0] != "CERTIFIED" or row[1] is None:
+        return None
+    observed = row[2] or row[3]
+    return {
+        "energyLifetimeKwh": float(row[1]),
+        "observedAt": observed.isoformat() if observed else None,
+        "quality": row[4],
+    }
+
+
+def _canonical_energy_metric(state):
+    metric = {
+        "value": state["energyLifetimeKwh"],
+        "unit": "kWh",
+        "origin": "DERIVED",
+        "formula": "TRAPEZOIDAL_DC_POWER",
+        "temporalScope": "SITE_MAPPER_ACCUMULATED",
+        "quality": "ESTIMATED" if state.get("quality") == "VALID" else "PARTIAL",
+    }
+    if state.get("observedAt"):
+        metric["observedAt"] = state["observedAt"]
+    return metric
 
 
 def _remove_untrusted_energy(sample, conn):
     clone = json.loads(json.dumps(sample))
     if clone.get("targetType") == "EQUIPMENT":
-        if not _certified_energy_state(conn, clone.get("targetId")):
-            reported = clone.get("reported")
-            if isinstance(reported, dict):
+        reported = clone.get("reported")
+        if isinstance(reported, dict):
+            state = _certified_energy_state(conn, clone.get("targetId"))
+            if state:
+                reported["energyKwh"] = _canonical_energy_metric(state)
+            else:
                 reported.pop("energyKwh", None)
 
     readings = clone.get("breakerReadings")
@@ -194,10 +219,13 @@ def _remove_untrusted_energy(sample, conn):
         for reading in readings:
             if not isinstance(reading, dict):
                 continue
-            if _certified_energy_state(conn, reading.get("breakerId")):
-                continue
             metrics = reading.get("metrics")
-            if isinstance(metrics, dict):
+            if not isinstance(metrics, dict):
+                continue
+            state = _certified_energy_state(conn, reading.get("breakerId"))
+            if state:
+                metrics["energyKwh"] = _canonical_energy_metric(state)
+            else:
                 metrics.pop("energyKwh", None)
     return clone
 

@@ -1021,6 +1021,7 @@ if __name__ == "__main__":
         conn.execute(Path(__file__).with_name("008-historical-rollups.sql").read_text())
         conn.execute(Path(__file__).with_name("009-history-router.sql").read_text())
         conn.execute(Path(__file__).with_name("010-migration-ledger.sql").read_text())
+        conn.execute(Path(__file__).with_name("011-storage-guardian.sql").read_text())
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"SITE_MAPPER_TELEMETRY_STORE_READY host={HOST} port={PORT}", flush=True)
     server.serve_forever()

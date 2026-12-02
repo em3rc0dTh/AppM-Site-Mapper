@@ -5321,7 +5321,7 @@ P9 is implementation-ready only if these scenarios have deterministic expected o
 19. **Float overflow:** non-representable value is rejected/invalid, not wrapped.
 20. **Source replacement:** approved source mapping preserves customer Unit ID.
 21. **QDF extension Total Energy:** continues to represent durable Site Mapper-derived SNMP energy.
-22. **Registry datatype discrepancy:** no silent FLOAT32/UINT16 mutation is released; workbook/runtime/docs are reconciled explicitly.
+22. **Workbook compliance:** runtime/docs remain aligned to the approved `Modbus_TCP_v1.3.xlsx`; status points 1072/1075/1078 remain FLOAT32/two-register/no-units with the approved value codes.
 23. **P6/P7/P8 operation:** archive, freeze and chunk drop have no direct Modbus side effects.
 24. **Wire artifact diff:** frozen customer map has zero unapproved changes.
 
@@ -5342,14 +5342,77 @@ P9 is implementation-ready only if these scenarios have deterministic expected o
 13. Current calibration is applied once upstream of Modbus.
 14. Published registry points cannot be mutated by telemetry hardening.
 15. RAW retirement cannot change current Metasys values.
-16. Any customer workbook/runtime datatype discrepancy must be resolved explicitly before release, never silently inside this hardening.
+16. The approved `Modbus_TCP_v1.3.xlsx` is the external authority; no hardening change may drift addresses, Unit IDs, FC04, FLOAT32/two-register encoding, units or approved status value codes.
 
 
 ## 14. P10 — Capacity Model
 
-**P10 status:** planned/frozen for implementation design. The mathematical model and measurement protocol are frozen; final numeric thresholds are intentionally NOT frozen until representative runtime measurements exist. No disk-size promise, HIGH/LOW/EMERGENCY threshold or RAW-retention guarantee may be invented from schema alone.
+**P10 status:** planned/frozen for implementation design. The client infrastructure baseline is already frozen by the approved VM/appliance sizing contract; the mathematical model and measurement protocol are also frozen. Final Guardian destructive thresholds and contractual RAW-retention guarantees remain intentionally pending representative FIELD measurements.
 
 P10 converts P1-P9 into an auditable storage-sizing model.
+
+### 14.0 Existing client infrastructure baseline — FROZEN
+
+The repository already contains an approved client VM/appliance sizing baseline in:
+
+- `docs/release/client-vm-appliance.md`;
+- `docs/release/client-delivery-field-commissioning-runbook.md`.
+
+P10 does not replace that delivery requirement.
+
+Current client request:
+
+| Resource | Approved baseline |
+| --- | ---: |
+| Architecture | x86_64 / amd64 |
+| CPU | **4 vCPU** |
+| RAM | **16 GB** |
+| Virtual disk | **200 GB SSD virtual, expandable** |
+| Provisioning | thin when supported |
+| OS | Ubuntu Server 24.04 LTS |
+
+Storage expansion path:
+
+`200 GB -> 500 GB -> 1 TB`
+
+The 200 GB disk is a **minimum initial client provisioning baseline**, not a promise that all future history fits forever.
+
+The approved pre-FIELD planning assumption is:
+
+- expected clean appliance occupation: approximately 20-25 GB;
+- working historical-growth estimate: **200 MB/day**;
+- planning band: approximately **100-300 MB/day**;
+- at a 200 GB disk and the existing 80% action threshold, approximately 135 GB remain for growth after the ~25 GB runtime allowance;
+- at 200 MB/day, that represents about **675 days (~22 months)** before the 80% action threshold.
+
+Those 675 days are a planning estimate, not a retention SLA. FIELD measurement replaces the estimate.
+
+### 14.0.1 Existing VM storage operating policy
+
+The client VM baseline already freezes these capacity-management thresholds:
+
+| Filesystem usage | Client VM state | Required action |
+| ---: | --- | --- |
+| <70% | NORMAL | no capacity action |
+| 70-79% | WARNING | review growth and expansion |
+| 80-89% | ACTION | expand storage or execute the approved retention/archive plan |
+| 90-94% | CRITICAL | immediate capacity intervention |
+| >=95% | EMERGENCY | protect writes/services and recover capacity under operator control |
+
+These percentages are **operational alert/escalation thresholds**, not automatic RAW deletion authorization.
+
+In particular:
+
+`80% ACTION != Guardian delete permission`
+
+P6 destructive behavior still requires its own approved P10 capacity profile, P3/P5/P7/P8 eligibility and P11 acceptance gates.
+
+To avoid naming collision:
+
+- `VM NORMAL/WARNING/ACTION/CRITICAL/EMERGENCY` refers to the existing client appliance capacity policy;
+- `Guardian LOW/HIGH/EMERGENCY` refers to the P6 control loop and is derived from measured absolute reserves.
+
+The two may numerically coincide after FIELD certification, but P10 must not assume that they do.
 
 ### 14.1 Capacity questions
 
@@ -5364,7 +5427,7 @@ For each deployment, P10 must answer quantitatively:
 - how long the installed disk supports the contractual permanent-history horizon;
 - when storage expansion or external history is required.
 
-The answer is based on measured deployment behavior plus an explicit safety factor.
+The answer is based on measured deployment behavior plus an explicit safety factor. It validates the already-approved 200 GB initial baseline and determines when the client must expand to 500 GB or 1 TB; it does not retroactively invent a different minimum VM size without evidence and change control.
 
 ### 14.2 Finite disk versus permanent history
 
@@ -5709,7 +5772,7 @@ floor(D_RAW_AVAILABLE / G_RAW_CERT),
 
 when D_RAW_AVAILABLE is positive.
 
-The final capacity report evaluates customer-relevant capacities. Standard planning rows may include 500 GB-class, 1 TB-class and 2 TB-class disks, but P10 does not publish guaranteed days until G_RAW_CERT, reserves and the permanent horizon are actually measured/approved.
+The final capacity report evaluates the customer-approved scaling path: **200 GB baseline, 500 GB next tier, and 1 TB high-retention/high-history tier**. P10 does not publish guaranteed RAW days for any tier until G_RAW_CERT, reserves and the permanent horizon are actually measured/approved.
 
 ### 14.19 GB versus GiB
 
@@ -5896,7 +5959,7 @@ P10 is implementation-ready only if these scenarios have deterministic expected 
 6. Burst certification uses worst expected growth, not steady minimum.
 7. WAL reserve prevents HIGH from starving PostgreSQL.
 8. Ingest during Guardian reaction fits reserved headroom.
-9. Candidate 500 GB / 1 TB / 2 TB profiles become calculable after measurements.
+9. Candidate 200 GB / 500 GB / 1 TB profiles become calculable after measurements and map directly to the approved client scaling path.
 10. Disk too small for permanent history fails certification even with zero RAW.
 11. Only measured compression ratios affect guarantees.
 12. Same-disk COLD is not counted as external reclaimed storage.
@@ -5911,7 +5974,7 @@ P10 is implementation-ready only if these scenarios have deterministic expected 
 
 ### 14.30 P10 frozen invariants
 
-1. No production storage guarantee is based on guessed bytes/row or arbitrary percentages.
+1. The client provisioning baseline is 4 vCPU / 16 GB / 200 GB SSD expandable with a 200 -> 500 -> 1 TB storage path; no production retention guarantee is inferred from that baseline alone.
 2. Filesystem available bytes remain the survival authority.
 3. Capacity includes every physical persistence representation, index and relevant WAL/workspace.
 4. LAB cadence is a repeatable load scenario, not field truth.
@@ -5924,7 +5987,7 @@ P10 is implementation-ready only if these scenarios have deterministic expected 
 11. COLD is planned separately from operational storage.
 12. Disk-size tables publish guaranteed RAW days only after real measurements.
 13. Capacity profile is versioned and continuously reconciled with observed growth.
-14. P6 ACTIVE requires an approved P10 capacity profile.
+14. P6 ACTIVE requires an approved P10 capacity profile; until then the existing 70/80/90/95 VM thresholds remain monitoring/escalation policy only and Guardian stays OBSERVE/DRY_RUN.
 
 
 ## 15. P11 — Acceptance Gates
@@ -6326,7 +6389,7 @@ Existing `verify-modbus-v1-3-contract.mjs`, Modbus unit tests and field/read-onl
 | K-07 | Threshold derivation | LOW < HIGH < EMERGENCY and absolute-free-byte guards proven | ACTIVE BLOCKER |
 | K-08 | Compression | Only measured ratio used if enabled | RELEASE BLOCKER |
 | K-09 | GB/GiB | Capacity report uses canonical bytes and does not overstate disk | RELEASE BLOCKER |
-| K-10 | Capacity profile | Versioned/approved profile exists and is bound to deployment | ACTIVE BLOCKER |
+| K-10 | Capacity profile | Versioned/approved FIELD profile validates the 200 GB baseline or explicitly triggers the approved 500 GB / 1 TB expansion tier | ACTIVE BLOCKER |
 | K-11 | Guardian mode before profile | Remains OBSERVE | ACTIVE BLOCKER |
 | K-12 | Capacity drift | Observed growth can mark model DRIFTED and trigger recalculation/alarm | RELEASE BLOCKER |
 | K-13 | SOURCE CAPTURE growth | Mongo capture/TTL and REQUIRED source-envelope archive growth are included in the storage profile rather than hidden from Timescale sizing | ACTIVE BLOCKER |
@@ -6627,7 +6690,7 @@ The P9/B-17 workbook gate is now **resolved**: the approved `Modbus_TCP_v1.3.xls
 
 One intentionally unresolved deployment gate remains and MUST NOT be guessed:
 
-- **P10/E-16/K-***: deployment measurements for production cadence/jitter, bytes/day, WAL/reserves and final LOW/HIGH/EMERGENCY thresholds.
+- **P10/E-16/K-***: FIELD measurements for production cadence/jitter, bytes/day, WAL/reserves and final **Guardian** LOW/HIGH/EMERGENCY thresholds. This does **not** block asking the client for the already-approved 4 vCPU / 16 GB / 200 GB expandable VM baseline.
 
 This is an explicit activation gate rather than an internal architectural contradiction. After the corrections above, no known P0-P11 rule authorizes silent Energy reset, double integration, lost acknowledged MQTT projection, CANONICAL RAW retirement without replacement, or unreviewed Modbus wire drift.
 

@@ -14,7 +14,7 @@ from pymongo import MongoClient
 UTC = timezone.utc
 SECONDS_PER_DAY = 86400.0
 DAYS_PER_YEAR = 365.0
-RAW_DATASETS = ("telemetry_samples", "telemetry_entity_samples")
+RAW_DATASETS = ("telemetry_samples",)
 PERMANENT_DATASETS = (
     "telemetry_rollup_hourly",
     "telemetry_rollup_daily",
@@ -31,7 +31,10 @@ PERMANENT_DATASETS = (
     "telemetry_guardian_cycles",
     "telemetry_retirement_actions",
 )
-PROTECTED_DATASETS = ("industrial_observations",)
+PROTECTED_DATASETS = (
+    "telemetry_entity_samples",
+    "industrial_observations",
+)
 
 
 class CapacityError(Exception):

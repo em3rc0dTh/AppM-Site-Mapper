@@ -489,11 +489,7 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
             ),
           });
         }
-        if (
-          sample.targetType === 'EQUIPMENT' &&
-          sample.modbusPointId &&
-          sample.sourcePointId
-        ) {
+        if (sample.targetType === 'EQUIPMENT' && sample.modbusPointId && sample.sourcePointId) {
           const metrics = metricRecord(sample);
           if (Object.keys(metrics).length) {
             readings.push({

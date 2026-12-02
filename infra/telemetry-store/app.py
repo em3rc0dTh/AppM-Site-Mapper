@@ -200,7 +200,7 @@ def insert_entity_sample(sample):
           VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
           (target_id, target_type, source, binding, received, Jsonb(sample)))
         upsert_current_state(conn, sample)
-        record_watermark(conn, received)
+        record_watermark(conn, received, "telemetry_entity_samples")
     return 1
 
 
@@ -355,7 +355,7 @@ def insert_snmp_batch(payload):
               VALUES (%s, 'ACCESS_PORT', %s, %s, %s, %s)
             """, (target, source, binding, received, Jsonb(sample)))
             upsert_current_state(conn, sample)
-            record_watermark(conn, received)
+            record_watermark(conn, received, "telemetry_entity_samples")
             update_existing_snmp_energy_state(
                 conn, target, source, received, normalized
             )

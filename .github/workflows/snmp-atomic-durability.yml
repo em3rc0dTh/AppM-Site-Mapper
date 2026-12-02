@@ -25,6 +25,20 @@ jobs:
       MODBUS_SOURCE_UNITS_JSON: '{"CI-BFDB-01":1}'
     steps:
       - uses: actions/checkout@v4
+      - name: Compile hardening Python and validate contracts
+        run: |
+          python -m compileall -q infra/telemetry-store infra/storage-guardian infra/telemetry-archive
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          data=json.loads(Path("infra/telemetry-store/p11-gates.json").read_text())
+          assert data["contract"]=="P11"
+          ids=[g["gateId"] for g in data["gates"]]
+          assert len(ids)==len(set(ids))
+          assert {"X-01","X-02","X-03"}.issubset(ids)
+          print(f"P11 gates: {len(ids)}")
+          PY
+
       - name: Start disposable TimescaleDB and telemetry store
         run: |
           docker compose -f docker-compose.telemetry.yml up -d --build timescaledb telemetry-store

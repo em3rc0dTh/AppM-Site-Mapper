@@ -63,6 +63,11 @@ jobs:
             -v "$PWD/infra/storage-guardian/capacity_integration.py:/app/capacity_integration.py:ro" \
             --entrypoint python storage-guardian /app/capacity_integration.py
 
+      - name: Certify frozen Modbus v1.3 wire contract
+        run: |
+          node scripts/operations/verify-modbus-v1-3-contract.mjs
+          node --test infra/modbus-tcp/point-registry.test.mjs infra/modbus-tcp/server.test.mjs
+
       - name: Certify P6 P8 RAW Retirement Golden Path on disposable chunk
         run: |
           docker compose -f docker-compose.telemetry.yml --profile guardian run --rm \

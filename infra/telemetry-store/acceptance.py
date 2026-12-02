@@ -427,7 +427,7 @@ def finalize_run(dsn, run_id):
         if run["status"] != "RUNNING":
             raise AcceptanceConflict("ACCEPTANCE_RUN_NOT_RUNNING")
 
-        safety = audit_safety(DSN, run["storageDomain"])
+        safety = audit_safety(dsn, run["storageDomain"])
         results = _results(conn, run_id)
         contract = run["gateContract"]
         required = []
@@ -528,7 +528,7 @@ def authorize_guardian(
         if not profile or profile[0] != "APPROVED":
             raise AcceptanceConflict("CAPACITY_PROFILE_NO_LONGER_APPROVED")
 
-        safety = audit_safety(DSN, run["storageDomain"])
+        safety = audit_safety(dsn, run["storageDomain"])
         if safety["status"] != "HEALTHY":
             raise AcceptanceConflict("LIFECYCLE_SAFETY_NO_LONGER_HEALTHY")
 

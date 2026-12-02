@@ -261,11 +261,7 @@ test('HTTP rehydration endpoint is private and accepts historical P2 state', asy
     assert.equal(nowReply.readFloatBE(9), 0);
 
     // But the stored value/timestamp are intact.
-    const historicalReply = handleFrame(
-      command(1, 0, 2),
-      app.state,
-      Date.parse(oldAt) + 1000,
-    );
+    const historicalReply = handleFrame(command(1, 0, 2), app.state, Date.parse(oldAt) + 1000);
     assert.equal(historicalReply.readFloatBE(9), 51.75);
   } finally {
     await app.close();

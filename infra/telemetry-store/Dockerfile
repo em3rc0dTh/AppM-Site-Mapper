@@ -12,6 +12,7 @@ COPY init/004-industrial-observations.sql .
 COPY init/005-snmp-feed-energy.sql .
 COPY init/006-current-calibration.sql .
 COPY init/007-canonical-current-energy.sql .
+COPY init/008-historical-rollups.sql .
 
 EXPOSE 8080
 

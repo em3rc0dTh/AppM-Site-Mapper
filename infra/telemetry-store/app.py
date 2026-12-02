@@ -9,6 +9,15 @@ from lifecycle import (
     freeze_range as freeze_lifecycle_range,
     mark_retirement_ready,
 )
+from acceptance import (
+    AcceptanceConflict,
+    add_artifact as acceptance_add_artifact,
+    authorize_guardian as acceptance_authorize_guardian,
+    finalize_run as acceptance_finalize_run,
+    record_gate as acceptance_record_gate,
+    revoke_authorization as acceptance_revoke_authorization,
+    start_run as acceptance_start_run,
+)
 from migration import (
     MigrationConflict,
     backfill_hourly,
@@ -832,7 +841,10 @@ class Handler(BaseHTTPRequestHandler):
             "/migration/start", "/migration/seed", "/migration/backfill",
             "/migration/mode", "/migration/freeze", "/migration/complete",
             "/lifecycle/freeze", "/lifecycle/archive",
-            "/lifecycle/ready", "/lifecycle/audit"
+            "/lifecycle/ready", "/lifecycle/audit",
+            "/acceptance/start", "/acceptance/gate",
+            "/acceptance/artifact", "/acceptance/finalize",
+            "/acceptance/authorize", "/acceptance/revoke-authorization"
         ):
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
@@ -851,6 +863,133 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             payload = json.loads(self.rfile.read(length))
+            if urlparse(self.path).path == "/acceptance/start":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid acceptance start")
+                required_text = (
+                    "releaseSha", "environmentId", "storageDomain",
+                    "schemaVersion", "capacityProfileId",
+                    "modbusContractVersion", "modbusContractSha256",
+                    "operatorIdentity"
+                )
+                values = {key: text_value(body.get(key)) for key in required_text}
+                if any(not values[key] for key in required_text):
+                    raise ValueError("acceptance identity fields required")
+                self.send_json(
+                    HTTPStatus.CREATED,
+                    acceptance_start_run(
+                        DSN,
+                        values["releaseSha"],
+                        values["environmentId"],
+                        values["storageDomain"],
+                        values["schemaVersion"],
+                        values["capacityProfileId"],
+                        values["modbusContractVersion"],
+                        values["modbusContractSha256"],
+                        record(body.get("configHashes")) or {},
+                        record(body.get("applicabilityContext")) or {},
+                        values["operatorIdentity"],
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/acceptance/gate":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid acceptance gate")
+                run_id = text_value(body.get("acceptanceRunId"))
+                gate_id = text_value(body.get("gateId"))
+                result_value = text_value(body.get("result"))
+                owner = text_value(body.get("owner"))
+                if not run_id or not gate_id or not result_value or not owner:
+                    raise ValueError("acceptance gate fields required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    acceptance_record_gate(
+                        DSN,
+                        run_id,
+                        gate_id,
+                        result_value,
+                        record(body.get("evidence")) or {},
+                        owner,
+                        tolerance=record(body.get("tolerance")) or {},
+                        applicability=record(body.get("applicability")) or {},
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/acceptance/artifact":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid acceptance artifact")
+                run_id = text_value(body.get("acceptanceRunId"))
+                artifact_type = text_value(body.get("artifactType"))
+                artifact_ref = text_value(body.get("artifactRef"))
+                digest = text_value(body.get("sha256"))
+                if not run_id or not artifact_type or not artifact_ref:
+                    raise ValueError("acceptance artifact fields required")
+                acceptance_add_artifact(
+                    DSN,
+                    run_id,
+                    artifact_type,
+                    artifact_ref,
+                    sha256=digest,
+                    metadata=record(body.get("metadata")) or {},
+                )
+                self.send_json(HTTPStatus.OK, {"accepted": True})
+                return
+            if urlparse(self.path).path == "/acceptance/finalize":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid acceptance finalize")
+                run_id = text_value(body.get("acceptanceRunId"))
+                if not run_id:
+                    raise ValueError("acceptanceRunId required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    acceptance_finalize_run(DSN, run_id),
+                )
+                return
+            if urlparse(self.path).path == "/acceptance/authorize":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid acceptance authorization")
+                run_id = text_value(body.get("acceptanceRunId"))
+                authorized_by = text_value(body.get("authorizedBy"))
+                authorization_ref = text_value(body.get("authorizationRef"))
+                datasets = body.get("datasetAllowlist")
+                if (
+                    not run_id or not authorized_by or not authorization_ref
+                    or not isinstance(datasets, list)
+                    or not all(isinstance(item, str) and item.strip() for item in datasets)
+                ):
+                    raise ValueError("invalid Guardian authorization fields")
+                self.send_json(
+                    HTTPStatus.CREATED,
+                    acceptance_authorize_guardian(
+                        DSN,
+                        run_id,
+                        [item.strip() for item in datasets],
+                        authorized_by,
+                        authorization_ref,
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/acceptance/revoke-authorization":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid authorization revocation")
+                authorization_id = text_value(body.get("authorizationId"))
+                actor = text_value(body.get("actor"))
+                reason = text_value(body.get("reason"))
+                if not authorization_id or not actor or not reason:
+                    raise ValueError("authorization revocation fields required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    acceptance_revoke_authorization(
+                        DSN, authorization_id, actor, reason
+                    ),
+                )
+                return
             if urlparse(self.path).path == "/lifecycle/freeze":
                 body = record(payload)
                 if body is None:
@@ -1082,6 +1221,7 @@ class Handler(BaseHTTPRequestHandler):
             CanonicalConflict,
             MigrationConflict,
             LifecycleConflict,
+            AcceptanceConflict,
         ) as error:
             self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
         except ValueError as error:

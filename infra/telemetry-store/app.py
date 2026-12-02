@@ -1,6 +1,7 @@
 from industrial import insert_industrial, query_industrial
 from canonical import CanonicalConflict, project_canonical_sample, query_current_samples, upsert_current_state
 from history_router import HistoryQueryError, parse_range, query_history as query_canonical_history, record_watermark
+from rollups import advance_lifecycle, materialize_coarse, materialize_hourly
 import hmac
 import hashlib
 import math
@@ -803,7 +804,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "history query failed"})
 
     def do_POST(self):
-        if urlparse(self.path).path not in ("/samples", "/snmp-batch", "/industrial-batch", "/canonical-sample"):
+        if urlparse(self.path).path not in (
+            "/samples", "/snmp-batch", "/industrial-batch", "/canonical-sample",
+            "/rollups/materialize", "/rollups/lifecycle"
+        ):
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
         if not self.authorized():
@@ -821,6 +825,46 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             payload = json.loads(self.rfile.read(length))
+            if urlparse(self.path).path == "/rollups/materialize":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid rollup request")
+                resolution = text_value(body.get("resolution"))
+                start = timestamp(body.get("from"))
+                end = timestamp(body.get("to"))
+                lifecycle = text_value(body.get("lifecycle")) or "OPEN"
+                if (
+                    resolution not in ("HOURLY", "DAILY", "MONTHLY")
+                    or start is None or end is None
+                    or lifecycle not in ("OPEN", "FINALIZED")
+                ):
+                    raise ValueError("invalid rollup materialization request")
+                result = (
+                    materialize_hourly(DSN, start, end, lifecycle)
+                    if resolution == "HOURLY"
+                    else materialize_coarse(DSN, resolution, start, end, lifecycle)
+                )
+                self.send_json(HTTPStatus.OK, result)
+                return
+            if urlparse(self.path).path == "/rollups/lifecycle":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid lifecycle request")
+                resolution = text_value(body.get("resolution"))
+                start = timestamp(body.get("from"))
+                end = timestamp(body.get("to"))
+                target = text_value(body.get("target"))
+                if (
+                    resolution not in ("HOURLY", "DAILY", "MONTHLY")
+                    or start is None or end is None
+                    or target not in ("FINALIZED", "VERIFIED", "FROZEN")
+                ):
+                    raise ValueError("invalid rollup lifecycle request")
+                self.send_json(
+                    HTTPStatus.OK,
+                    advance_lifecycle(DSN, resolution, start, end, target),
+                )
+                return
             if urlparse(self.path).path == "/canonical-sample":
                 self.send_json(HTTPStatus.ACCEPTED, project_canonical_sample(DSN, payload))
                 return

@@ -3109,7 +3109,7 @@ P7 defines archive mechanics.
 
 P6 only freezes the decision rule:
 
-- if policy = `ARCHIVE_REQUIRED`, deletion cannot occur until archive is VERIFIED;
+- if policy = `ARCHIVE_REQUIRED`, deletion cannot occur until the archive is `COMMITTED` after successful verification;
 - if policy = `ARCHIVE_OPTIONAL`, absence of archive does not block retirement after all semantic gates pass;
 - if archive target shares the same pressured filesystem, Guardian must account for staging/final archive bytes before starting it;
 - Guardian never fills the last free space while trying to create the archive that was supposed to free space.
@@ -3413,7 +3413,7 @@ Telemetry Archive Exporter
         +-> read-back verification
         |
         v
-Archive Catalog = VERIFIED
+Archive Catalog = COMMITTED
         |
         v
 P6 may retire RAW when all other gates pass
@@ -3744,7 +3744,7 @@ Encryption must not make checksum verification or recovery dependent on undocume
 
 ### 11.17 Immutability and retention
 
-A VERIFIED archive is immutable from the perspective of normal Site Mapper runtime.
+A COMMITTED archive is immutable from the perspective of normal Site Mapper runtime.
 
 P6 cannot delete COLD objects.
 
@@ -4002,7 +4002,7 @@ P7 is implementation-ready only if these scenarios have deterministic expected o
 11. **Archive exporter restart:** resumes/restarts idempotently without publishing two committed archives for the same plan unnoticed.
 12. **Source cohort frozen:** repeated export yields semantically identical evidence.
 13. **Catalog commit failure after object upload:** P6 still blocks deletion until reconciled.
-14. **RAW dropped after VERIFIED archive:** normal P4 history remains on P3 rollups; COLD is not queried.
+14. **RAW dropped after COMMITTED archive:** normal P4 history remains on P3 rollups; COLD is not queried.
 15. **Archive backend later offline:** Current/Lifetime/normal history remain operational.
 16. **Forensic export:** archived data can be read without production rehydration.
 17. **Rehydration:** old rows do not advance P1, alter P2, emit Modbus, or appear as live telemetry.

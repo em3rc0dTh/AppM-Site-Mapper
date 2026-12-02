@@ -130,9 +130,15 @@ CREATE TABLE IF NOT EXISTS telemetry_retirement_actions (
   filesystem_after JSONB,
   error TEXT,
   started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  completed_at TIMESTAMPTZ,
-  UNIQUE (dataset, chunk_schema, chunk_name, state)
+  completed_at TIMESTAMPTZ
 );
+
+ALTER TABLE telemetry_retirement_actions
+  DROP CONSTRAINT IF EXISTS telemetry_retirement_actions_dataset_chunk_schema_chunk_name_state_key;
+
+CREATE UNIQUE INDEX IF NOT EXISTS telemetry_retirement_one_open_intent_idx
+  ON telemetry_retirement_actions (dataset, chunk_schema, chunk_name)
+  WHERE state = 'INTENT';
 
 CREATE TABLE IF NOT EXISTS telemetry_guardian_runtime_state (
   storage_domain TEXT PRIMARY KEY,

@@ -1108,6 +1108,7 @@ if __name__ == "__main__":
         conn.execute(Path(__file__).with_name("012-cold-archive.sql").read_text())
         conn.execute(Path(__file__).with_name("013-timescale-lifecycle.sql").read_text())
         conn.execute(Path(__file__).with_name("014-capacity-measurements.sql").read_text())
+        conn.execute(Path(__file__).with_name("015-acceptance-gates.sql").read_text())
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"SITE_MAPPER_TELEMETRY_STORE_READY host={HOST} port={PORT}", flush=True)
     server.serve_forever()

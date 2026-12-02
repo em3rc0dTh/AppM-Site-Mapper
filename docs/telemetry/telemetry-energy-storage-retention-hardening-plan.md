@@ -1,6 +1,6 @@
 # Site Mapper — Telemetry Energy & Storage Retention Hardening
 
-**Status:** PLAN CLOSED — READY FOR USER APPROVAL / no implementation  
+**Status:** APPROVED FOR BUILD — user approved 2026-12-02 / no implementation yet  
 **Planning branch:** `plan/telemetry-energy-storage-retention-hardening`  
 **Target repository:** `em3rc0dTh/AppM-Site-Mapper`  
 **Scope type:** hardening/fix, not a new product generation  
@@ -6696,7 +6696,7 @@ This is an explicit activation gate rather than an internal architectural contra
 
 ## 15B. Closure Review — 2026-12-02
 
-**Verdict:** **PASS — READY FOR USER APPROVAL**
+**Verdict:** **PASS — APPROVED FOR BUILD (user approval 2026-12-02)**
 
 The closure review checked whether P0-P11 still contains any unresolved **design decision** that would force an implementer to invent semantics during BUILD.
 
@@ -6782,9 +6782,9 @@ No known unresolved internal architecture decision remains in P0-P11.
 
 The plan is therefore:
 
-`READY FOR USER APPROVAL -> merge PLAN docs -> create implementation branch -> BUILD/TEST/UAT`
+`APPROVED FOR BUILD -> merge PLAN docs -> create implementation branch -> BUILD/TEST/UAT`
 
-This closure review does **not** itself approve the plan, merge it to `main`, enable retention, or authorize any code/schema/Timescale/Modbus change.
+User approval was granted on 2026-12-02. This approval authorizes merging the approved PLAN/documentation to `main` and creating the implementation branch; it does **not** by itself enable retention or authorize unreviewed runtime/Modbus behavior outside the frozen contracts.
 
 ## 16. Delivery sequence
 

@@ -4,7 +4,8 @@
 **Planning branch:** `plan/telemetry-energy-storage-retention-hardening`  
 **Target repository:** `em3rc0dTh/AppM-Site-Mapper`  
 **Scope type:** hardening/fix, not a new product generation  
-**Date:** 2026-12-01
+**Date:** 2026-12-01  
+**Last adversarial audit:** 2026-12-02
 
 ## 1. Objective
 
@@ -18,7 +19,15 @@ Keep Site Mapper telemetry operational under finite storage while preserving:
 - Modbus/Metasys compatibility;
 - auditability and cold archive capability.
 
-Storage pressure, not calendar age alone, is the primary compaction trigger. A minimum recent RAW window will be guaranteed by capacity planning; emergency policy must protect ingestion and the operating system without deleting the only surviving representation of any historical period.
+Storage pressure, not calendar age alone, is the primary compaction trigger for **Guardian-managed canonical Timescale RAW**. A minimum recent canonical RAW window will be guaranteed by capacity planning; emergency policy must protect ingestion and the operating system without deleting the only surviving canonical representation of any historical period.
+
+Terminology used by this plan:
+
+- **CANONICAL RAW** — normalized/canonical Timescale history such as `telemetry_samples` and `telemetry_entity_samples`; this is the RAW governed by P3/P5/P6/P8 unless a section says otherwise.
+- **SOURCE CAPTURE** — original durable transport evidence, including profiled MQTT/SNMP envelopes held by the industrial capture path (for example Mongo `industrial_events` / `industrial_signal_history` and its durable outbox). This is not interchangeable with canonical Timescale RAW.
+- **INDUSTRIAL SERIES** — `industrial_observations`, the normalized industrial signal series. It is currently protected from automatic deletion and is not the full original transport envelope.
+
+The existing SOURCE CAPTURE path has its own retention/TTL behavior. P7/P10/P11 explicitly govern that behavior where full-fidelity source evidence is required; P6 does not pretend that a Timescale chunk drop controls Mongo TTL.
 
 ## 2. Existing baseline in main
 
@@ -113,7 +122,9 @@ For a parent object (Panel / Frame / Shelf / Chassis / QDF):
 - Average Current is an independent metric and must be labelled AVG when the current UI requires a mean.
 - Total Power is the sum of unique child circuit power.
 - Average Power is separate and explicitly labelled AVG.
-- Total Energy is the sum of unique child circuit period/lifetime contribution.
+- **Period Total Energy** is the sum of unique child `energy_delta_kwh` attributed to that parent under the historical membership valid for the interval.
+- A generic parent **lifetime** is not obtained by summing the full lifetime counters of whatever children happen to belong to the parent today when membership can change. A parent lifetime-like value must be reconstructed from temporally attributed child deltas, or be governed by an explicit stable-scope contract.
+- The frozen QDF/Metasys circuit-00 Energy behavior in P9 is a separate compatibility contract for its commissioned 96-circuit scope; it must not be generalized into arbitrary topology-parent lifetime semantics.
 - Average Energy, if retained for compatibility in a screen, is explicitly labelled AVG and never reused as TOTAL.
 - Quality derives from child coverage/validity and cannot be fabricated from missing values.
 - A circuit appearing in several diagrams contributes once to the electrical aggregate.
@@ -132,7 +143,14 @@ Energy lifetime belongs to the **canonical electrical circuit/breaker identity**
 
 Logical ownership:
 
-`canonical circuit/breaker -> canonical energy state`
+`canonical electrical service/circuit continuity -> canonical energy state`
+
+`energy_identity_id` represents **metering continuity**, not automatically a physical breaker asset UUID, panel position or source identity.
+
+- Replacing a sensor/gateway/source does not change the energy identity.
+- Replacing a physical breaker may carry the same energy identity only through an explicit `CONTINUITY_TRANSFER` decision proving that the same logical electrical service/circuit continues.
+- Repurposing a position for an unrelated circuit/service creates a new energy identity even if the rack/panel slot is reused.
+- A breaker Equipment ID may be used as the energy identity only while its commissioning semantics guarantee that the Equipment continues to represent the same logical electrical service.
 
 A source identity is provenance/authority input to that state. A source replacement must not silently create a second lifetime counter for the same electrical circuit.
 
@@ -146,7 +164,8 @@ Raw Acrel/device `P/EP` remains audit evidence only until a separate certificati
 
 The implementation must expose the following logical state even if the physical schema is later split across more than one table:
 
-- `energy_identity_id` — stable canonical circuit/breaker energy identity;
+- `energy_identity_id` — stable canonical metering-continuity identity;
+- `baseline_status` — at least `NEW`, `BASELINE_PENDING`, `CERTIFIED`, or `RECONCILIATION_REQUIRED` during migration/recovery;
 - `epoch_id` — continuity/provenance epoch;
 - `authority_version` — which certified authority rule owns the interval;
 - `source_identity` — currently accepted source;
@@ -173,58 +192,73 @@ Each source adapter supplies one explicit `integration_at` clock that must be mo
 
 The current SNMP/Eltek implementation advances energy from real `received_at` intervals; this behavior remains the compatibility baseline unless a later source-specific certification deliberately changes it.
 
-The current integration-gap baseline is 120 seconds. It becomes a **source/authority profile value**, not an assumption that every source samples every 120 seconds. If a commissioned source legitimately publishes more slowly, its maximum eligible gap must be explicitly certified above its normal cadence before energy can integrate across that interval.
+The current integration-gap baseline is 120 seconds. It becomes a **source/authority profile value**, not an assumption that every source samples every 120 seconds.
 
-### 5.4 Atomicity and idempotency
+For every production source that is expected to accumulate Energy, the certified profile must prove:
+
+`max_integration_gap_seconds >= certified maximum expected inter-arrival interval including approved jitter`
+
+or the profile must explicitly declare Energy integration unavailable/degraded.
+
+The current field BFDB contract states a nominal 5-minute publisher cadence, so the legacy 120-second default is **not sufficient to certify field Energy** for that profile. The exact production gap is not guessed here; it must be set from the commissioned cadence/jitter profile and validated by P11 before read-primary/ACTIVE certification.
+
+### 5.4 Atomicity, capture and idempotent projection
 
 One source event may advance one canonical energy identity at most once.
 
-For each accepted event, the durable operation is conceptually one transaction:
+Site Mapper must **not** assume a distributed transaction exists between MongoDB durable SOURCE CAPTURE and PostgreSQL/Timescale canonical state.
+
+For a source whose durable capture and canonical state share PostgreSQL transaction boundaries (for example the existing atomic SNMP batch path where applicable), the implementation should commit RAW evidence, P1 transition and P2 Current State in one serialized database transaction.
+
+For profiled production MQTT, the durable source ACK boundary currently exists before downstream PostgreSQL projection. The required hardening pattern is therefore:
 
 ```text
-validate source event
--> establish idempotency/event identity
--> acquire canonical progression lock
--> classify transition
--> persist RAW/history evidence
--> persist accepted energy delta when eligible
--> update lifetime/current energy state
--> advance progression cursor
--> COMMIT
+MQTT packet
+-> durable SOURCE CAPTURE commit in Mongo
+   + enqueue canonical projection work in the SAME Mongo transaction
+-> transport ACK may complete
+-> projection worker delivers at-least-once
+-> PostgreSQL canonical transaction:
+     dedupe by stable capture/event identity
+     persist canonical RAW/history
+     classify P1 transition
+     persist accepted delta when eligible
+     update P1 lifetime/anchor
+     update P2 Current State
+     advance canonical projection cursor
+   COMMIT
+-> mark/delete projection work only after PostgreSQL commit
 ```
 
-A crash before commit advances nothing. A retry after a successful commit is recognized as already committed.
+A crash after SOURCE CAPTURE but before PostgreSQL commit leaves durable projection work pending. A retry applies the event exactly once. A crash after PostgreSQL commit but before queue acknowledgement causes an idempotent replay, not a second energy interval.
 
-Existing SNMP behavior already provides a useful pattern:
+The existing industrial Mongo -> Timescale durable outbox is a repository pattern that may be reused/extended, but P1/P2 breaker projection must have its own explicit work identity and completion semantics; current industrial-signal delivery alone does not prove P1/P2 delivery.
 
-- one monotonic source cursor;
-- a payload hash for the source/observation;
-- same observation + same hash => already committed;
-- same observation + different hash => conflict/tampering;
-- older observation => out-of-order rejection;
-- row locking inside the PostgreSQL transaction.
+Normal P1/P2 correctness therefore requires stable capture/event identity, durable projection backlog/cursor, idempotent PostgreSQL transition, ordered progression per energy identity, retry until canonical commit or explicit terminal reconciliation, and operational alarms on projection lag/failure.
 
-MQTT must have equivalent idempotency at the canonical energy boundary. Existing message IDs and point/time uniqueness may be inputs, but the implementation must not rely on frontend deduplication.
+P5 cannot certify a range and P6 cannot retire its canonical RAW while canonical projection work for that range/source remains pending or ambiguous.
+
+Existing SNMP behavior remains a useful pattern for replay/conflict/out-of-order serialization, but the cross-store MQTT path must be implemented as durable outbox + idempotent projection rather than pretending Mongo and PostgreSQL share one transaction.
 
 ### 5.5 Transition state machine
 
-| Event / condition | Energy delta | Lifetime action | Next anchor / state | Required evidence |
-| --- | ---: | --- | --- | --- |
-| First valid sample on a genuinely new commissioned identity | 0 | initialize approved baseline | set time + power | commissioning/baseline |
+| Event / condition | Accepted energy delta | Lifetime action | Next anchor / state | Required evidence |
+| --- | --- | --- | --- | --- |
+| First valid sample on a genuinely new commissioned identity | none | initialize approved baseline | set time + power | commissioning/baseline |
 | Normal consecutive valid sample, `0 < dt <= max_gap` | trapezoidal delta | add exactly once | current time + power | accepted interval |
-| Exact duplicate already committed | 0 | no change | no change | duplicate/no-op |
-| Same logical event identity but different payload | 0 | no change | no change | conflict/tamper alarm |
-| Out-of-order sample older than progression cursor | 0 | no change | no change | out-of-order evidence |
-| Gap larger than `max_gap` | 0 | carry lifetime | current valid sample becomes new anchor | gap/coverage loss |
-| Missing/invalid V or I | 0 | carry lifetime | invalidate power anchor | invalid/coverage loss |
-| Explicit numeric V=0 or I=0, otherwise valid | valid integration, possibly zero | advance normally | current power may be 0 | valid zero |
-| Calibration version changes | 0 across the boundary | carry lifetime | current calibrated sample becomes new anchor | calibration-boundary event |
-| Source replacement for same circuit | 0 across the boundary | carry lifetime | new epoch + new source anchor | source-change event |
-| Authority rule changes | 0 across the boundary | carry lifetime | new epoch + new authority anchor | authority-change event |
+| Exact duplicate already committed | none | no change | no change | duplicate/no-op |
+| Same logical event identity but different payload | none | no change | no change | conflict/tamper alarm |
+| Out-of-order sample older than progression cursor | none | no change | no change | out-of-order evidence |
+| Gap larger than `max_gap` | none | carry lifetime; arithmetic increment is 0 | current valid sample becomes new anchor | gap/coverage loss |
+| Missing/invalid V or I | none | carry lifetime; arithmetic increment is 0 | invalidate power anchor | invalid/coverage loss |
+| Explicit numeric V=0 or I=0, otherwise valid | valid interval; numeric delta may be 0 | advance normally | current power may be 0 | valid zero |
+| Calibration version changes | none across boundary | carry lifetime | current calibrated sample becomes new anchor | calibration-boundary event |
+| Source replacement for same circuit | none across boundary | carry lifetime | new epoch + new source anchor | source-change event |
+| Authority rule changes | none across boundary | carry lifetime | new epoch + new authority anchor | authority-change event |
 | Process restart with durable state present | none by restart itself | restore exact lifetime | restore durable anchor/state | restart recovery |
-| Durable state missing for a previously commissioned identity | 0 | **do not assume zero** | reconciliation required | degraded/repair event |
-| Future authoritative physical meter resets/rolls over | no negative delta | carry logical lifetime through offset/epoch | new meter epoch | meter reset/rollover evidence |
-| Manual reconciliation | explicit controlled adjustment only | auditable correction | state per approved repair | before/after/reason/actor/evidence |
+| Durable state missing for a previously commissioned identity | none | **do not assume zero** | reconciliation required | degraded/repair event |
+| Future authoritative physical meter resets/rolls over | no negative accepted delta | carry logical lifetime through offset/epoch | new meter epoch | meter reset/rollover evidence |
+| Manual reconciliation | explicit adjustment, not a normal accepted interval | auditable correction | state per approved repair | before/after/reason/actor/evidence |
 
 ### 5.6 Normal transition
 
@@ -309,11 +343,11 @@ Example:
 10:10 valid  <- gap exceeds profile
 ```
 
-The interval crossing the gap contributes:
+The interval crossing the gap contributes **no accepted energy delta**.
 
-`energy_delta_kwh = 0`
+Canonical interval representation is `NULL`/absent/not-accepted (exact physical encoding is schema design), while the arithmetic increment to lifetime is zero.
 
-but this means **unknown/uncovered**, not "the load consumed zero".
+This is deliberately different from an accepted valid interval whose measured/integrated delta is numerically `0 kWh`. The gap means **unknown/uncovered**, not "the load consumed zero".
 
 The current valid sample becomes the new future anchor so normal integration can resume with the next eligible sample.
 
@@ -677,6 +711,8 @@ For Energy:
 
 P2 must never independently integrate, increment or reconstruct Energy from a chart/history query.
 
+During P5 migration, an existing identity may legitimately be `BASELINE_PENDING` while post-`T0` native deltas are already being captured. In that state P2 may publish V/I/P normally, but Energy is unavailable/reconciliation-required and MUST NOT be exposed as `0 kWh`. Energy becomes current-readable only after P1 baseline certification atomically combines the approved baseline with all post-`T0` accepted deltas.
+
 An atomic or transactionally ordered projection must prevent Current State from publishing a lifetime value that was not committed by P1.
 
 ### 6.8 Runtime cache
@@ -794,7 +830,7 @@ Required behavior:
 - UI/SSE failure does not mutate Current State;
 - Storage Guardian never attempts to free capacity by deleting Current State.
 
-For profiled MQTT sources, the existing durable raw-capture boundary remains the transport ACK guarantee. Canonical Current State projection may be recovered/replayed from the durable capture/outbox after a crash; normal Current State reads must not scan time-series history to do so.
+For profiled MQTT sources, the durable SOURCE CAPTURE boundary remains the transport ACK guarantee. P1/P2 canonical projection must be fed by the durable projection outbox/cursor defined in P1, so a crash between capture ACK and PostgreSQL commit leaves replayable work rather than silently losing Current/Lifetime progression. Normal Current State reads must not scan time-series history to reconstruct ordinary current truth.
 
 For SNMP, where the telemetry store already commits a batch transactionally, implementation should update Current State within the same serialized canonical commit whenever practical.
 
@@ -1080,7 +1116,7 @@ lifetime_start
 
 subject to segment/bucket boundaries.
 
-A gap contributes zero **accepted delta** but is recorded as lost/unknown coverage. It is never semantically interpreted as measured zero consumption.
+A gap contributes **no accepted interval delta** and is recorded as lost/unknown coverage. Lifetime arithmetic advances by zero for that unaccepted interval, but this is never semantically interpreted as measured `0 kWh` consumption.
 
 ### 7.8 Energy interval allocation at bucket boundaries
 

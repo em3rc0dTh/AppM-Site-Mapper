@@ -112,6 +112,15 @@ function positiveInt(value: string | undefined, fallback: number): number {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function requiredPositiveInt(name: string, value: string | undefined): number {
+  if (!value?.trim()) throw new Error(`${name} must be configured explicitly in production.`);
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${name} must be a positive integer.`);
+  }
+  return parsed;
+}
+
 function telemetryWatchMode(value: string | undefined): 'SHADOW' | 'ACTIVE' {
   const normalized = (value ?? 'shadow').trim().toLowerCase();
   if (normalized === 'shadow') return 'SHADOW';
@@ -252,13 +261,19 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
     });
     alarmEvaluator.start();
     const environmentBindings = configuredBindings(process.env.MQTT_SOURCE_DEVICE_MAP);
+    const derivedEnergyMaxGapMs = isProductionDeployment()
+      ? requiredPositiveInt(
+          'BFDB_DERIVED_ENERGY_MAX_GAP_MS',
+          process.env.BFDB_DERIVED_ENERGY_MAX_GAP_MS,
+        )
+      : positiveInt(process.env.BFDB_DERIVED_ENERGY_MAX_GAP_MS, 120_000);
     const service = new TelemetryService(
       topologyRepository,
       hub,
       { topicPrefix, maxPayloadBytes },
       {
         configuredBindings: environmentBindings,
-        derivedEnergyMaxGapMs: positiveInt(process.env.BFDB_DERIVED_ENERGY_MAX_GAP_MS, 120_000),
+        derivedEnergyMaxGapMs,
       },
       bindingRepository,
       historyStore ?? undefined,

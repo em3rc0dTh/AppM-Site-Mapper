@@ -41,11 +41,13 @@ jobs:
           docker cp infra/telemetry-store/rollup_history_integration.py "$container:/app/rollup_history_integration.py"
           docker cp infra/telemetry-store/migration_integration.py "$container:/app/migration_integration.py"
           docker cp infra/telemetry-store/lifecycle_integration.py "$container:/app/lifecycle_integration.py"
+          docker cp infra/telemetry-store/acceptance_integration.py "$container:/app/acceptance_integration.py"
           docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python snmp_atomic_integration.py
           docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python canonical_atomic_integration.py
           docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python rollup_history_integration.py
           docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python migration_integration.py
           docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python lifecycle_integration.py
+          docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python acceptance_integration.py
 
       - name: Certify P7 archive commit and isolated restore
         run: |

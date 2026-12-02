@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py industrial.py canonical.py rollups.py history_router.py .
+COPY app.py industrial.py canonical.py rollups.py history_router.py migration.py .
 COPY init/002-entity-telemetry.sql .
 COPY init/003-snmp-atomic-batches.sql .
 COPY init/004-industrial-observations.sql .
@@ -14,6 +14,7 @@ COPY init/006-current-calibration.sql .
 COPY init/007-canonical-current-energy.sql .
 COPY init/008-historical-rollups.sql .
 COPY init/009-history-router.sql .
+COPY init/010-migration-ledger.sql .
 
 EXPOSE 8080
 

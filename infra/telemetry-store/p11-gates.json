@@ -1,0 +1,1163 @@
+{
+  "contract": "P11",
+  "planPath": "docs/telemetry/telemetry-energy-storage-retention-hardening-plan.md",
+  "planBlobSha": "4ffb0b763530b851f51f500bddc3002aebca8643",
+  "generatedFromApprovedPlan": true,
+  "gates": [
+    {
+      "gateId": "E-01",
+      "gate": "First valid sample",
+      "expected": "Establishes anchor; lifetime does not gain a fabricated prior interval",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-02",
+      "gate": "Normal valid interval",
+      "expected": "Trapezoidal delta is added exactly once using actual integration timestamps",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-03",
+      "gate": "Exact replay",
+      "expected": "Second delivery changes neither lifetime nor interval count",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-04",
+      "gate": "Conflicting replay",
+      "expected": "Conflict/tamper is raised; lifetime/cursor unchanged",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-05",
+      "gate": "Out-of-order event",
+      "expected": "Cannot move integration cursor or lifetime backward/forward",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-06",
+      "gate": "Gap greater than profile max",
+      "expected": "No consumption is invented; gap/coverage loss recorded; new sample re-anchors",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-07",
+      "gate": "Invalid/missing V or I",
+      "expected": "No interval bridged across invalid anchor",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-08",
+      "gate": "Explicit valid zero",
+      "expected": "Zero remains valid and participates in integration semantics",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "E-09",
+      "gate": "Calibration boundary",
+      "expected": "No cross-calibration trapezoid; lifetime remains continuous",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-10",
+      "gate": "Source replacement",
+      "expected": "New epoch/source anchor; lifetime not reset or double-counted",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-11",
+      "gate": "Process restart",
+      "expected": "Durable lifetime and anchor restore exactly",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-12",
+      "gate": "Missing durable state with prior history",
+      "expected": "State becomes reconciliation-required; no silent zero",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-13",
+      "gate": "Concurrent ingestion",
+      "expected": "Serialized result equals one canonical ordered stream",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-14",
+      "gate": "Future authority failover if enabled",
+      "expected": "Exactly one active authority; no overlap/double count",
+      "severity": "CONDITIONAL",
+      "severityContract": "CONDITIONAL"
+    },
+    {
+      "gateId": "E-15",
+      "gate": "Future meter reset/rollover if enabled",
+      "expected": "Logical lifetime remains non-decreasing via epoch/offset",
+      "severity": "CONDITIONAL",
+      "severityContract": "CONDITIONAL"
+    },
+    {
+      "gateId": "E-16",
+      "gate": "Production cadence/profile",
+      "expected": "`max_integration_gap` covers certified expected inter-arrival+jitter or Energy is explicitly unavailable; nominal 5-minute BFDB cannot be certified with an unexamined 120 s default",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-17",
+      "gate": "MQTT crash between capture and canonical commit",
+      "expected": "Durable projection work survives; retry applies P1/P2 exactly once",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "E-18",
+      "gate": "Energy identity continuity transfer",
+      "expected": "replacement carries lifetime only with explicit same-service continuity; repurposed circuit gets a new energy identity",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-01",
+      "gate": "Normal current update",
+      "expected": "Durable Current State and runtime cache converge",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-02",
+      "gate": "Partial packet",
+      "expected": "Omitted metrics keep independent prior values/timestamps",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "C-03",
+      "gate": "Older packet",
+      "expected": "Cannot roll a current metric backward",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-04",
+      "gate": "Explicit invalid newer metric",
+      "expected": "Old numeric value is not exposed as currently VALID",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "C-05",
+      "gate": "Valid zero",
+      "expected": "Zero remains VALID while fresh",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "C-06",
+      "gate": "App restart",
+      "expected": "Current state hydrates without historical RAW query",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-07",
+      "gate": "Long restart/outage",
+      "expected": "Original timestamps survive and correctly become STALE/OFFLINE",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-08",
+      "gate": "Delete eligible RAW",
+      "expected": "Current values/timestamps remain unchanged",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-09",
+      "gate": "History store unavailable",
+      "expected": "Already-persisted current state remains readable",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-10",
+      "gate": "Current-state store unavailable",
+      "expected": "Explicit degraded fault; no silent old-history fallback",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-11",
+      "gate": "Breaker topology move",
+      "expected": "Stable breaker current follows identity; historical parent is unchanged",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "C-12",
+      "gate": "Breaker replacement",
+      "expected": "New identity does not inherit old current state implicitly",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-13",
+      "gate": "Energy projection",
+      "expected": "P2 Energy exactly reflects committed P1 lifetime; no independent integration",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-14",
+      "gate": "Guardian pressure",
+      "expected": "Current State tables are never selected as retirement candidates",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-15",
+      "gate": "Baseline pending",
+      "expected": "V/I/P may remain current, but Energy is unavailable/reconciliation-required and never silently `0 kWh` until P1 baseline is certified",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "C-16",
+      "gate": "Projection backlog",
+      "expected": "captured-but-undelivered MQTT events replay into P1/P2 without losing ordering or scanning ordinary history",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "R-01",
+      "gate": "Stable signal",
+      "expected": "first=last=min=max=avg; variance approximately zero",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "R-02",
+      "gate": "Variable signal",
+      "expected": "min/max/stddev preserve intra-bucket variation",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "R-03",
+      "gate": "Unequal hourly counts",
+      "expected": "DAILY avg uses merged counts/sums, never AVG(hourly avg)",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "R-04",
+      "gate": "Statistical composition",
+      "expected": "HOURLY -> DAILY -> MONTHLY moments reconcile",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "R-05",
+      "gate": "Energy boundary crossing",
+      "expected": "Interval is split at UTC boundary; pieces sum to original delta",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "R-06",
+      "gate": "Gap",
+      "expected": "covered_seconds/gap evidence preserved; missing not reported as measured zero",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "R-07",
+      "gate": "Calibration/source/epoch boundary",
+      "expected": "Separate provenance segment; incompatible evidence not silently merged",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "R-08",
+      "gate": "Topology move inside bucket",
+      "expected": "Historical parent segments remain attributable",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "R-09",
+      "gate": "Energy reconciliation",
+      "expected": "lifetime_end = lifetime_start + accepted delta + explicit adjustment within numeric tolerance",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "R-10",
+      "gate": "HOURLY persistence",
+      "expected": "Old period retains first/last/min/max/avg/stddev/count/quality/energy after RAW deletion",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "R-11",
+      "gate": "QDF E1 certified aggregate",
+      "expected": "Eligibility/feeds/energy remain reproducible after underlying RAW deletion",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "R-12",
+      "gate": "Late after FROZEN",
+      "expected": "Frozen history is not silently mutated",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "R-13",
+      "gate": "No fabricated detail",
+      "expected": "Deleted 5-minute RAW is not recreated as fake sub-hour points",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "Q-01",
+      "gate": "24h all RAW",
+      "expected": "Fine response with truthful tier/resolution metadata",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "Q-02",
+      "gate": "24h crosses retired RAW",
+      "expected": "One consistent HOURLY response, not mixed fake density",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "Q-03",
+      "gate": "RAW/HOURLY seam",
+      "expected": "No duplicate/missing bucket and no energy double count",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "Q-04",
+      "gate": "7d / 15d",
+      "expected": "Compatibility behavior remains functional",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "Q-05",
+      "gate": "1M",
+      "expected": "Hourly or daily selected by budget and reported honestly",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "Q-06",
+      "gate": "1Y",
+      "expected": "DAILY works without RAW",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "Q-07",
+      "gate": "Arbitrary multi-year",
+      "expected": "AUTO selects finest valid resolution within point budget",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "Q-08",
+      "gate": "Explicit too-fine request",
+      "expected": "Resolution unavailable/degraded; no interpolation",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "Q-09",
+      "gate": "Partial coarse boundaries",
+      "expected": "Exactness flag false; no false exact partial energy",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "Q-10",
+      "gate": "Known gap",
+      "expected": "Gap remains gap, not zero",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "Q-11",
+      "gate": "Historical topology",
+      "expected": "Parent attribution uses historical provenance",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "Q-12",
+      "gate": "COLD present/offline",
+      "expected": "Normal online query does not depend on COLD",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "Q-13",
+      "gate": "Before/after RAW retirement",
+      "expected": "Same query is semantically equivalent at permanent supported resolution",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "Q-14",
+      "gate": "Migration not ready",
+      "expected": "HISTORY_NOT_READY/explicit fault instead of misleading partial truth",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-01",
+      "gate": "T0 cutover",
+      "expected": "pre-T0 backfill and post-T0 native writes do not overlap/double-count",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-02",
+      "gate": "Migration restart",
+      "expected": "Resume from durable watermark without duplicate target rows",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-03",
+      "gate": "Same run rerun",
+      "expected": "Idempotent result",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-04",
+      "gate": "Insufficient disk headroom",
+      "expected": "Migration refuses destructive shortcut and stops safely",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-05",
+      "gate": "P2 seed",
+      "expected": "Original metric timestamps preserved",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "M-06",
+      "gate": "BFDB lifetime provenance",
+      "expected": "Only explicitly Site Mapper-derived/proven evidence promoted",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-07",
+      "gate": "Numeric legacy energy without provenance",
+      "expected": "Not silently adopted as canonical lifetime",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-08",
+      "gate": "SNMP durable baseline",
+      "expected": "Promoted/cross-validated without second integration",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-09",
+      "gate": "Legacy energy reset",
+      "expected": "Detected; reconstructed/segmented or reconciliation-required",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-10",
+      "gate": "Historical calibration",
+      "expected": "Recorded values preserved; current calibration not projected backward",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-11",
+      "gate": "Historical topology",
+      "expected": "Backfill does not rewrite old parent IDs",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-12",
+      "gate": "Unknown identity",
+      "expected": "Stays ambiguous/non-certified",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-13",
+      "gate": "HOURLY backfill",
+      "expected": "Deterministic/reconciled against selected RAW periods",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-14",
+      "gate": "DAILY/MONTHLY composition",
+      "expected": "Matches direct validation within defined tolerance",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-15",
+      "gate": "New-read shadow",
+      "expected": "Legacy vs router agree at same resolution within gate-specific tolerances",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-16",
+      "gate": "Read cutover rollback",
+      "expected": "Legacy read path can be restored before RAW retirement",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "M-17",
+      "gate": "End of P5",
+      "expected": "RAW row/chunk count proves no destructive deletion occurred",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-18",
+      "gate": "T0 baseline-pending bridge",
+      "expected": "post-T0 deltas are preserved exactly once and atomically attached to the certified baseline; no silent-zero lifetime",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-19",
+      "gate": "SOURCE CAPTURE TTL",
+      "expected": "TTL/earliest expiry is inventoried; REQUIRED full-envelope evidence is archived before expiry or migration cannot claim full-fidelity preservation",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "M-20",
+      "gate": "Canonical projection backlog",
+      "expected": "required source/range backlog is zero/reconciled before VERIFY/FREEZE",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-01",
+      "gate": "NORMAL",
+      "expected": "No destructive action",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-02",
+      "gate": "HIGH + eligible RAW",
+      "expected": "Oldest eligible chunks retire toward LOW/TARGET",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-03",
+      "gate": "HIGH + no eligible RAW",
+      "expected": "BLOCKED/alarm; no deletion",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-04",
+      "gate": "EMERGENCY + safe old RAW",
+      "expected": "Accelerated safe retirement within configured bounds",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-05",
+      "gate": "EMERGENCY inside minimum RAW window",
+      "expected": "Only approved RAW-window breach; permanent representation still required; critical audit",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-06",
+      "gate": "Unfrozen/protected range",
+      "expected": "Never selected",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-07",
+      "gate": "Partially protected physical chunk",
+      "expected": "Whole chunk remains",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-08",
+      "gate": "Unknown dataset",
+      "expected": "Protected by default",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-09",
+      "gate": "industrial_observations",
+      "expected": "Protected under current contract",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-10",
+      "gate": "Manual hold",
+      "expected": "Excludes candidate",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-11",
+      "gate": "Two Guardian instances",
+      "expected": "Single destructive leader only",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-12",
+      "gate": "Crash after retirement intent",
+      "expected": "Actual chunk state reconciled before retry",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-13",
+      "gate": "Capacity probe unavailable",
+      "expected": "No destructive action",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-14",
+      "gate": "DB/metadata health unavailable",
+      "expected": "Fail closed",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-15",
+      "gate": "Post-drop P4/P1/P2 verification failure",
+      "expected": "Further retirement stops immediately",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-16",
+      "gate": "Live ingest degrades",
+      "expected": "Guardian yields/pauses",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "G-17",
+      "gate": "LOW/TARGET reached",
+      "expected": "Loop stops; hysteresis works",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-18",
+      "gate": "Cycle cap reached above HIGH",
+      "expected": "Exits safely and resumes later",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "G-19",
+      "gate": "Audit",
+      "expected": "Every destructive action has intent/result and before/after storage evidence",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-20",
+      "gate": "Projection backlog",
+      "expected": "Guardian refuses a cohort with captured-but-uncommitted canonical projection work",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "G-21",
+      "gate": "Non-contiguous retirement",
+      "expected": "leapfrog is blocked unless P8 proves exact-range refresh exclusion; no refresh window crosses a dropped hole",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "A-01",
+      "gate": "Policy NONE",
+      "expected": "No archive gate required for otherwise eligible RAW",
+      "severity": "CONDITIONAL",
+      "severityContract": "CONDITIONAL"
+    },
+    {
+      "gateId": "A-02",
+      "gate": "Policy OPTIONAL failure",
+      "expected": "Failure recorded; may retire only because policy is truly OPTIONAL",
+      "severity": "CONDITIONAL",
+      "severityContract": "CONDITIONAL"
+    },
+    {
+      "gateId": "A-03",
+      "gate": "Policy REQUIRED backend unavailable",
+      "expected": "RAW retained",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER when REQUIRED"
+    },
+    {
+      "gateId": "A-04",
+      "gate": "Required target on same operational disk",
+      "expected": "Not accepted as final REQUIRED archive",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER when REQUIRED"
+    },
+    {
+      "gateId": "A-05",
+      "gate": "Object readback checksum",
+      "expected": "Final stored bytes SHA-256 matches manifest",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER when REQUIRED"
+    },
+    {
+      "gateId": "A-06",
+      "gate": "Parquet schema/footer",
+      "expected": "Readable and expected schema/version present",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER when REQUIRED"
+    },
+    {
+      "gateId": "A-07",
+      "gate": "Row count/range",
+      "expected": "Equals frozen source cohort",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER when REQUIRED"
+    },
+    {
+      "gateId": "A-08",
+      "gate": "Content probes",
+      "expected": "Deterministic rows/JSON/provenance match source",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER when REQUIRED"
+    },
+    {
+      "gateId": "A-09",
+      "gate": "Catalog commit failure",
+      "expected": "RAW remains until archive is reconciled VERIFIED/COMMITTED",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER when REQUIRED"
+    },
+    {
+      "gateId": "A-10",
+      "gate": "Restore drill",
+      "expected": "Isolated restore/export path can read verified archive",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER when REQUIRED"
+    },
+    {
+      "gateId": "A-11",
+      "gate": "Rehydration isolation",
+      "expected": "Does not change P1/P2/LIVE/Modbus",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER when rehydration is enabled"
+    },
+    {
+      "gateId": "A-12",
+      "gate": "Archive later offline",
+      "expected": "Current/Lifetime/P4 permanent history remain operational",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "A-13",
+      "gate": "Staging low disk",
+      "expected": "Archive refuses before exhausting operational filesystem",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER when local staging is used"
+    },
+    {
+      "gateId": "A-14",
+      "gate": "SOURCE CAPTURE REQUIRED",
+      "expected": "original envelope archive is exported/read back before Mongo TTL expiry; Timescale canonical rows alone do not satisfy full-envelope policy",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER when SOURCE CAPTURE is REQUIRED"
+    },
+    {
+      "gateId": "A-15",
+      "gate": "Archive commit",
+      "expected": "VERIFIED object with failed/missing final catalog commit does not satisfy REQUIRED policy; only COMMITTED does",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER when REQUIRED"
+    },
+    {
+      "gateId": "T-01",
+      "gate": "OPEN bucket",
+      "expected": "Refresh allowed; RAW protected",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-02",
+      "gate": "FINALIZED bucket",
+      "expected": "Controlled refresh possible; RAW protected",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "T-03",
+      "gate": "VERIFIED not FROZEN",
+      "expected": "RAW still protected",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-04",
+      "gate": "FROZEN range",
+      "expected": "Normal automatic/manual refresh excluded",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-05",
+      "gate": "RAW_DROPPED range",
+      "expected": "Later scheduled refresh cannot erase permanent rollup",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-06",
+      "gate": "Open-ended refresh policy",
+      "expected": "Detected/rejected; Guardian ACTIVE pauses",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-07",
+      "gate": "Manual refresh over dropped range",
+      "expected": "Rejected by lifecycle guard",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-08",
+      "gate": "Lower-tier dependency incomplete",
+      "expected": "DAILY/MONTHLY cannot freeze",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-09",
+      "gate": "Refresh job failure",
+      "expected": "Watermark stops and RAW remains",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-10",
+      "gate": "Policy drift",
+      "expected": "Safety becomes DEGRADED; P6 ACTIVE pauses",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-11",
+      "gate": "Drop ordering",
+      "expected": "Refresh exclusion verified before destructive drop",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-12",
+      "gate": "DB restore",
+      "expected": "Guardian returns to OBSERVE until lifecycle reconciliation passes",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-13",
+      "gate": "Timescale version",
+      "expected": "Exact PostgreSQL/Timescale version pinned and lifecycle UAT passed",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "T-14",
+      "gate": "industrial_observations",
+      "expected": "No destructive policy applied",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "T-15",
+      "gate": "Refresh holes",
+      "expected": "every FROZEN/RAW_DROPPED range is excluded; rolling frontier cannot cross a non-contiguous dropped hole",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "B-01",
+      "gate": "Base register map",
+      "expected": "96 breaker offsets + totals remain byte/address compatible",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-02",
+      "gate": "Unit IDs",
+      "expected": "QDF-2/4/5 remain 1/2/3",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-03",
+      "gate": "FC04/read-only",
+      "expected": "No customer wire write path introduced",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-04",
+      "gate": "FLOAT32",
+      "expected": "Same value produces same high-word-first bytes",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-05",
+      "gate": "kW conversion",
+      "expected": "Internal W publishes W/1000",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-06",
+      "gate": "Breaker Energy",
+      "expected": "Publishes P1 lifetime; Modbus does not integrate",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "B-07",
+      "gate": "Base total Energy",
+      "expected": "Complete unique-breaker lifetime sum remains at 774",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-08",
+      "gate": "Extension Total Energy",
+      "expected": "Durable Site Mapper SNMP energy remains at 1069",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-09",
+      "gate": "Missing zero policy",
+      "expected": "Existing zero behavior unchanged when configured",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-10",
+      "gate": "Exception policy",
+      "expected": "Existing exception-04 behavior unchanged when configured",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-11",
+      "gate": "Quality codes",
+      "expected": "0..5 semantics unchanged",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-12",
+      "gate": "Registry immutability",
+      "expected": "Published points cannot drift under same version",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-13",
+      "gate": "Calibration",
+      "expected": "Exactly one upstream calibration; no sidecar factor",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-14",
+      "gate": "Sidecar restart hydration",
+      "expected": "Rebuilds from P2 without RAW/history scan and without fake freshness",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "B-15",
+      "gate": "RAW retirement",
+      "expected": "FC04 values unchanged solely due to RAW drop",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "B-16",
+      "gate": "Wire regression artifact",
+      "expected": "Frozen map diff has zero unapproved changes",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "B-17",
+      "gate": "v1.3 workbook compliance",
+      "expected": "Runtime/docs match the approved `Modbus_TCP_v1.3.xlsx`: status points 1072/1075/1078 are FLOAT32/two-register/no-units with the workbook value codes; zero unapproved drift",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "K-01",
+      "gate": "24h representative measurement",
+      "expected": "Reproducible row/byte/WAL growth measured",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "K-02",
+      "gate": "Extended representative measurement",
+      "expected": "Chunk/maintenance variability captured",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "K-03",
+      "gate": "Burst/worst test",
+      "expected": "Peak certified growth measured",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "K-04",
+      "gate": "Permanent history fit",
+      "expected": "Design horizon + protected data + reserves fit even before RAW guarantee",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "K-05",
+      "gate": "RAW guarantee",
+      "expected": "Certified G_RAW x minimum RAW window fits",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "K-06",
+      "gate": "Reaction reserve",
+      "expected": "HIGH leaves room for Guardian/archive/ingest reaction",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "K-07",
+      "gate": "Threshold derivation",
+      "expected": "LOW < HIGH < EMERGENCY and absolute-free-byte guards proven",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "K-08",
+      "gate": "Compression",
+      "expected": "Only measured ratio used if enabled",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "K-09",
+      "gate": "GB/GiB",
+      "expected": "Capacity report uses canonical bytes and does not overstate disk",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "K-10",
+      "gate": "Capacity profile",
+      "expected": "Versioned/approved FIELD profile validates the 200 GB baseline or explicitly triggers the approved 500 GB / 1 TB expansion tier",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "K-11",
+      "gate": "Guardian mode before profile",
+      "expected": "Remains OBSERVE",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "K-12",
+      "gate": "Capacity drift",
+      "expected": "Observed growth can mark model DRIFTED and trigger recalculation/alarm",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "K-13",
+      "gate": "SOURCE CAPTURE growth",
+      "expected": "Mongo capture/TTL and REQUIRED source-envelope archive growth are included in the storage profile rather than hidden from Timescale sizing",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "X-01",
+      "gate": "RAW Retirement Golden Path",
+      "expected": "End-to-end P1-P10 destructive certification passes in approved disposable/staging/UAT environment before production RAW retirement.",
+      "severity": "ACTIVE_BLOCKER",
+      "severityContract": "ACTIVE BLOCKER"
+    },
+    {
+      "gateId": "X-02",
+      "gate": "Hierarchy/UI acceptance matrix",
+      "expected": "Breaker/panel/feed/QDF/Power Path/Workspace/history/Modbus surfaces preserve V/I/P/E, zero/missing/stale, topology and post-retention semantics.",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    },
+    {
+      "gateId": "X-03",
+      "gate": "Failure injection matrix",
+      "expected": "Mandatory replay/gap/crash/archive/Guardian/refresh/restore/Modbus failure injections fail safe.",
+      "severity": "RELEASE_BLOCKER",
+      "severityContract": "RELEASE BLOCKER"
+    }
+  ]
+}

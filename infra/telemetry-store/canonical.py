@@ -193,6 +193,53 @@ def _legacy_candidate_from_sample(sample, energy_identity_id):
     return None
 
 
+def legacy_energy_baseline_before(conn, energy_identity_id, source_identity, before):
+    direct = conn.execute(
+        """
+        SELECT sample
+        FROM telemetry_entity_samples
+        WHERE target_id = %s
+          AND source_identity = %s
+          AND received_at < %s
+        ORDER BY received_at DESC
+        LIMIT 100
+        """,
+        (energy_identity_id, source_identity, before),
+    ).fetchall()
+    for row in direct:
+        candidate = _legacy_candidate_from_sample(row[0], energy_identity_id)
+        if candidate:
+            return candidate
+
+    parents = conn.execute(
+        """
+        SELECT sample
+        FROM telemetry_entity_samples AS s
+        WHERE source_identity = %s
+          AND received_at < %s
+          AND EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(
+              CASE
+                WHEN jsonb_typeof(s.sample->'breakerReadings') = 'array'
+                THEN s.sample->'breakerReadings'
+                ELSE '[]'::jsonb
+              END
+            ) AS reading
+            WHERE reading->>'breakerId' = %s
+          )
+        ORDER BY received_at DESC
+        LIMIT 500
+        """,
+        (source_identity, before, energy_identity_id),
+    ).fetchall()
+    for row in parents:
+        candidate = _legacy_candidate_from_sample(row[0], energy_identity_id)
+        if candidate:
+            return candidate
+    return None
+
+
 def _legacy_energy_baseline(conn, energy_identity_id, source_identity):
     direct = conn.execute(
         """

@@ -505,6 +505,7 @@ def materialize_coarse(dsn, resolution, start, end, lifecycle="OPEN"):
               observation_count, quality_counts, lifecycle
             FROM {source_table}
             WHERE bucket_start >= %s AND bucket_start < %s
+              AND lifecycle IN ('FINALIZED','VERIFIED','FROZEN')
             ORDER BY bucket_start, energy_identity_id, provenance_key
             """,
             (start, end),

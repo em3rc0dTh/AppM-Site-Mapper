@@ -105,13 +105,13 @@ def _table_sizes(conn, table):
             )
             SELECT
               COALESCE(SUM(pg_relation_size(
-                format('%I.%I', chunk_schema, chunk_name)::regclass
+                (quote_ident(chunk_schema) || '.' || quote_ident(chunk_name))::regclass
               )), 0),
               COALESCE(SUM(pg_indexes_size(
-                format('%I.%I', chunk_schema, chunk_name)::regclass
+                (quote_ident(chunk_schema) || '.' || quote_ident(chunk_name))::regclass
               )), 0),
               COALESCE(SUM(pg_total_relation_size(
-                format('%I.%I', chunk_schema, chunk_name)::regclass
+                (quote_ident(chunk_schema) || '.' || quote_ident(chunk_name))::regclass
               )), 0)
             FROM chunks
             """,
@@ -168,7 +168,7 @@ def _chunk_distribution(conn):
         for row in conn.execute(
             """
             SELECT pg_total_relation_size(
-              format('%I.%I', chunk_schema, chunk_name)::regclass
+              (quote_ident(chunk_schema) || '.' || quote_ident(chunk_name))::regclass
             )
             FROM timescaledb_information.chunks
             WHERE hypertable_schema='public'

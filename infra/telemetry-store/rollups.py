@@ -612,11 +612,9 @@ def _upsert_rollup(conn, resolution, group, lifecycle):
             WHEN {table}.lifecycle = 'FROZEN' THEN {table}.lifecycle
             ELSE EXCLUDED.lifecycle
           END,
-          revision = CASE
-            WHEN {table}.lifecycle = 'FROZEN' THEN {table}.revision
-            ELSE {table}.revision + 1
-          END,
+          revision = {table}.revision + 1,
           updated_at = NOW()
+        WHERE {table}.lifecycle <> 'FROZEN'
         """,
         (
             start,
@@ -688,6 +686,23 @@ def advance_lifecycle(dsn, resolution, start, end, target):
     }[target]
 
     with psycopg.connect(dsn) as conn:
+        allowed_source = {
+            "FINALIZED": ("OPEN", "FINALIZED"),
+            "VERIFIED": ("FINALIZED", "VERIFIED"),
+            "FROZEN": ("VERIFIED", "FROZEN"),
+        }[target]
+        invalid = conn.execute(
+            f"""
+            SELECT count(*)
+            FROM {table}
+            WHERE bucket_start >= %s AND bucket_start < %s
+              AND lifecycle <> ALL(%s)
+            """,
+            (start, end, list(allowed_source)),
+        ).fetchone()[0]
+        if invalid:
+            raise ValueError("invalid rollup lifecycle transition")
+
         if target in ("VERIFIED", "FROZEN"):
             rows = conn.execute(
                 f"""
@@ -719,9 +734,9 @@ def advance_lifecycle(dsn, resolution, start, end, target):
             SET lifecycle = %s, {stamp} = NOW(), updated_at = NOW()
             WHERE bucket_start >= %s
               AND bucket_start < %s
-              AND lifecycle <> 'FROZEN'
+              AND lifecycle = ANY(%s)
             """,
-            (target, start, end),
+            (target, start, end, list(allowed_source)),
         )
         _write_coverage(conn, "telemetry", resolution, start, end, target)
     return {"resolution": resolution, "from": start.isoformat(), "to": end.isoformat(), "lifecycle": target}

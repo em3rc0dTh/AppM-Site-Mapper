@@ -40,8 +40,7 @@ export async function canonicalProjectionDiagnostics(): Promise<CanonicalProject
       retrying,
       lagSeconds,
       failures: Number(state?.failures ?? 0),
-      lastDeliveryAt:
-        typeof state?.lastDeliveryAt === 'string' ? state.lastDeliveryAt : null,
+      lastDeliveryAt: typeof state?.lastDeliveryAt === 'string' ? state.lastDeliveryAt : null,
       alerts,
     };
   } catch {
@@ -80,11 +79,7 @@ export function startCanonicalProjectionDelivery(
       100,
       1000,
     );
-    const leaseMs = boundedPositiveInt(
-      process.env.TELEMETRY_CANONICAL_LEASE_MS,
-      60_000,
-      300_000,
-    );
+    const leaseMs = boundedPositiveInt(process.env.TELEMETRY_CANONICAL_LEASE_MS, 60_000, 300_000);
 
     const tick = async () => {
       try {

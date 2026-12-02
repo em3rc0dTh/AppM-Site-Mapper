@@ -159,6 +159,7 @@ def load_authorization(conn, storage_domain, profile_id):
         "p8LifecycleCertified",
         "p9WireCertified",
         "p10CapacityCertified",
+        "qdfContractsCertified",
         "p11Passed",
     )
     if any(evidence.get(key) is not True for key in required_true):
@@ -270,14 +271,28 @@ def _p5_range_frozen(conn, start, end):
 
 
 def _p3_frozen(conn, start, end):
-    return _coverage(
-        conn,
-        "telemetry_history_coverage",
-        start,
-        end,
-        "lifecycle",
-        "FROZEN",
-    )
+    rows = conn.execute(
+        """
+        SELECT range_start, range_end
+        FROM telemetry_history_coverage
+        WHERE dataset = 'telemetry'
+          AND resolution = 'HOURLY'
+          AND lifecycle = 'FROZEN'
+          AND range_start < %s AND range_end > %s
+        ORDER BY range_start
+        """,
+        (end, start),
+    ).fetchall()
+    cursor = start
+    for left, right in rows:
+        if right <= cursor:
+            continue
+        if left > cursor:
+            return False
+        cursor = max(cursor, right)
+        if cursor >= end:
+            return True
+    return False
 
 
 def _holds(conn, dataset, start, end):
@@ -397,10 +412,10 @@ def _chunk_exists(conn, chunk):
     )
 
 
-def _p1_fingerprint(conn, dataset, start, end):
+def _p1_fingerprint(conn, dataset, start, end, identities=None):
     if dataset != "telemetry_samples":
         return None, []
-    identities = [
+    identities = identities or [
         row[0]
         for row in conn.execute(
             """
@@ -739,6 +754,11 @@ def cycle():
             blocked = []
             now = utcnow()
 
+            blocked_frontier = set()
+            exact_range_exclusion = bool(
+                authorization
+                and authorization["evidence"].get("exactRangeRefreshExclusion") is True
+            )
             for chunk in chunks:
                 ok, reasons, evidence = _eligible(
                     conn,
@@ -753,6 +773,11 @@ def cycle():
                 if not migration_ok:
                     ok = False
                     reasons = list(reasons) + ["P5_MIGRATION_NOT_READY"]
+                if chunk["dataset"] in blocked_frontier and not exact_range_exclusion:
+                    ok = False
+                    reasons = list(reasons) + ["RETIREMENT_HOLE_NOT_CERTIFIED"]
+                if not ok:
+                    blocked_frontier.add(chunk["dataset"])
                 item = {**chunk, "eligible": ok, "reasons": reasons, "evidence": evidence}
                 (candidates if ok else blocked).append(item)
 
@@ -956,6 +981,7 @@ def cycle():
                         candidate["dataset"],
                         candidate["rangeStart"],
                         candidate["rangeEnd"],
+                        identities,
                     )
                     p2_after = _p2_fingerprint(conn)
                     if p1_before != p1_after:
@@ -972,14 +998,12 @@ def cycle():
                             raise GuardianBlocked("P4_CHANGED_AFTER_RAW_DROP")
 
                     next_snapshot = filesystem_snapshot(storage_path)
-                    actual = max(
-                        0,
-                        int(after["availableBytes"])
-                        - int(next_snapshot["availableBytes"]),
-                    )
                     # Filesystem allocators may report asynchronously; audit both
                     # physical measurement and chunk-estimated bytes.
-                    actual = max(0, int(next_snapshot["availableBytes"]) - int(after["availableBytes"]))
+                    actual = max(
+                        0,
+                        int(next_snapshot["availableBytes"]) - int(after["availableBytes"]),
+                    )
                     with conn.transaction():
                         conn.execute(
                             """

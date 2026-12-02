@@ -269,7 +269,12 @@ class MigrationTests(unittest.TestCase):
             row[1]["receivedAt"],
             (self.t0 - timedelta(seconds=60)).isoformat(),
         )
-        self.assertEqual(row[1]["reported"]["energyKwh"]["value"], 10.0)
+        expected = 10.0 + 1000.0 * 30.0 / 3_600_000.0
+        self.assertAlmostEqual(
+            float(row[1]["reported"]["energyKwh"]["value"]),
+            expected,
+            places=12,
+        )
 
 
 if __name__ == "__main__":

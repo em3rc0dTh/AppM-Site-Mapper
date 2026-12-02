@@ -442,7 +442,7 @@ def discover_chunks(conn):
         SELECT hypertable_name, chunk_schema, chunk_name,
           range_start, range_end,
           pg_total_relation_size(
-            format('%I.%I', chunk_schema, chunk_name)::regclass
+            (quote_ident(chunk_schema) || '.' || quote_ident(chunk_name))::regclass
           ) AS bytes
         FROM timescaledb_information.chunks
         WHERE hypertable_schema = 'public'

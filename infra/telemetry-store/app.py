@@ -1089,10 +1089,18 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "energy-baseline":
                     result = seed_energy_baselines(DSN, run_id)
                 elif action == "legacy-intervals":
+                    historical_max_gap = body.get("historicalMaxGapSeconds")
+                    if (
+                        isinstance(historical_max_gap, bool)
+                        or not isinstance(historical_max_gap, int)
+                    ):
+                        raise ValueError(
+                            "historicalMaxGapSeconds is required for legacy interval reconstruction"
+                        )
                     result = reconstruct_legacy_intervals(
                         DSN,
                         run_id,
-                        int(body.get("historicalMaxGapSeconds", 120)),
+                        historical_max_gap,
                     )
                 elif action == "current":
                     result = seed_current_state(DSN, run_id)

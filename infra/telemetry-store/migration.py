@@ -978,6 +978,52 @@ def backfill_hourly(dsn, run_id, start, end, chunk_hours=24):
     return {"rows": written, "ranges": ranges}
 
 
+def freeze_verified_hourly(dsn, run_id, start, end):
+    start = _utc(start)
+    end = _utc(end)
+    if end <= start:
+        raise ValueError("invalid freeze range")
+    with psycopg.connect(dsn) as conn:
+        run = get_run(conn, run_id)
+        rows = conn.execute(
+            """
+            SELECT range_start, range_end, state
+            FROM telemetry_migration_ranges
+            WHERE migration_run_id = %s
+              AND dataset = 'telemetry_hourly'
+              AND range_start >= %s
+              AND range_end <= %s
+            ORDER BY range_start
+            """,
+            (run_id, start, end),
+        ).fetchall()
+        if not rows or any(row[2] not in ("VERIFIED", "FROZEN") for row in rows):
+            raise MigrationConflict("MIGRATION_RANGE_NOT_VERIFIED")
+
+    # P3 is frozen first. If it fails, the migration watermark never advances.
+    advance_lifecycle(dsn, "HOURLY", start, end, "FROZEN")
+
+    with psycopg.connect(dsn) as conn:
+        conn.execute(
+            """
+            UPDATE telemetry_migration_ranges
+            SET state = 'FROZEN', updated_at = NOW()
+            WHERE migration_run_id = %s
+              AND dataset = 'telemetry_hourly'
+              AND range_start >= %s
+              AND range_end <= %s
+              AND state = 'VERIFIED'
+            """,
+            (run_id, start, end),
+        )
+    return {
+        "migrationRunId": str(run_id),
+        "from": start.isoformat(),
+        "to": end.isoformat(),
+        "state": "FROZEN",
+    }
+
+
 def compose_permanent_tiers(dsn, run_id, start, end):
     start = _utc(start)
     end = _utc(end)

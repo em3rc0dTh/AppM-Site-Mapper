@@ -76,6 +76,11 @@ CREATE TABLE IF NOT EXISTS telemetry_reconciliation_log (
   applied_at TIMESTAMPTZ
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS telemetry_reconciliation_dedup_idx
+  ON telemetry_reconciliation_log (
+    migration_run_id, energy_identity_id, source_identity, classification
+  );
+
 COMMENT ON TABLE telemetry_migration_runs IS
   'P5 durable T0/run ledger. Migration is additive and never authorizes RAW deletion.';
 COMMENT ON TABLE telemetry_migration_ranges IS

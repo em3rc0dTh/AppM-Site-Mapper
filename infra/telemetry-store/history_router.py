@@ -29,7 +29,7 @@ def _utc(value):
     return value.astimezone(UTC)
 
 
-def record_watermark(conn, at, dataset="telemetry", resolution="RAW"):
+def record_watermark(conn, at, dataset="telemetry_samples", resolution="RAW"):
     at = _utc(at)
     conn.execute(
         """
@@ -59,7 +59,7 @@ def raw_watermark(conn):
         """
         SELECT available_from, available_to
         FROM telemetry_dataset_watermark
-        WHERE dataset = 'telemetry' AND resolution = 'RAW'
+        WHERE dataset = 'telemetry_samples' AND resolution = 'RAW'
         """
     ).fetchone()
     return (row[0], row[1]) if row else (None, None)

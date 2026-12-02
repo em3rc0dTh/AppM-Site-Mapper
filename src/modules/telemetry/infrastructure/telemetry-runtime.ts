@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { recordIndustrialFault } from '@/modules/telemetry/infrastructure/industrial/diagnostics';
 import type { SourceProfile } from '@/modules/telemetry/domain/industrial/observations';
 import { MqttObservationOutbox } from '@/modules/telemetry/infrastructure/industrial/mqtt-outbox';
+import { startCanonicalProjectionDelivery } from '@/modules/telemetry/infrastructure/industrial/canonical-projection-outbox';
 import { normalizeObservations } from '@/modules/telemetry/domain/industrial/observations';
 import { isProductionDeployment, requireRuntimeSecret } from '@/config/env';
 import {
@@ -12,7 +13,11 @@ import { normalizeTelemetry } from '@/modules/telemetry/domain/normalizer';
 import { TelemetryHub } from '@/modules/telemetry/application/telemetry-hub';
 import { TelemetryService } from '@/modules/telemetry/application/telemetry-service';
 import type { TelemetryHistoryWriterDiagnostics } from '@/modules/telemetry/application/telemetry-history-writer';
-import type { TelemetryBinding } from '@/modules/telemetry/domain/entities';
+import type {
+  TelemetryBinding,
+  TelemetrySample,
+  TelemetryTargetType,
+} from '@/modules/telemetry/domain/entities';
 import {
   BFDB_LIVE_MAX_AGE_MS,
   BFDB_OFFLINE_AFTER_MS,
@@ -105,6 +110,15 @@ export function assertMqttProductionSecurity(
 function positiveInt(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function requiredPositiveInt(name: string, value: string | undefined): number {
+  if (!value?.trim()) throw new Error(`${name} must be configured explicitly in production.`);
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${name} must be a positive integer.`);
+  }
+  return parsed;
 }
 
 function telemetryWatchMode(value: string | undefined): 'SHADOW' | 'ACTIVE' {
@@ -246,17 +260,54 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
       );
     });
     alarmEvaluator.start();
+    const environmentBindings = configuredBindings(process.env.MQTT_SOURCE_DEVICE_MAP);
+    const derivedEnergyMaxGapMs = isProductionDeployment()
+      ? requiredPositiveInt(
+          'BFDB_DERIVED_ENERGY_MAX_GAP_MS',
+          process.env.BFDB_DERIVED_ENERGY_MAX_GAP_MS,
+        )
+      : positiveInt(process.env.BFDB_DERIVED_ENERGY_MAX_GAP_MS, 120_000);
     const service = new TelemetryService(
       topologyRepository,
       hub,
       { topicPrefix, maxPayloadBytes },
       {
-        configuredBindings: configuredBindings(process.env.MQTT_SOURCE_DEVICE_MAP),
-        derivedEnergyMaxGapMs: positiveInt(process.env.BFDB_DERIVED_ENERGY_MAX_GAP_MS, 120_000),
+        configuredBindings: environmentBindings,
+        derivedEnergyMaxGapMs,
       },
       bindingRepository,
       historyStore ?? undefined,
     );
+
+    if (historyStore?.queryLatestEntities) {
+      try {
+        const activeBindings = [
+          ...(await bindingRepository.listActiveByProtocol('MQTT')),
+          ...(await bindingRepository.listActiveByProtocol('SNMP')),
+          ...environmentBindings,
+        ];
+        const byType = new Map<TelemetryTargetType, Set<string>>();
+        for (const binding of activeBindings) {
+          const ids = byType.get(binding.targetType) ?? new Set<string>();
+          ids.add(binding.targetId);
+          byType.set(binding.targetType, ids);
+        }
+        for (const [targetType, ids] of byType) {
+          const targetIds = [...ids];
+          for (let offset = 0; offset < targetIds.length; offset += 64) {
+            const samples = await historyStore.queryLatestEntities(
+              targetIds.slice(offset, offset + 64),
+              targetType,
+            );
+            for (const sample of samples) hub.hydrate(sample);
+          }
+        }
+      } catch (error) {
+        logger.warn('telemetry.current_state.hydration_failed', {
+          reason: error instanceof Error ? error.message : 'unknown',
+        });
+      }
+    }
 
     const counts = new Map<string, { messages: number; lastRawAt: string }>();
     const rejectionReasons: Record<string, number> = {};
@@ -268,6 +319,230 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
     let lastRawAt: string | null = null;
     let lastAcceptedAt: string | null = null;
     let source: NativeMqttSource | null = null;
+
+    const processTelemetryProjection = async (
+      topic: string,
+      payload: Uint8Array,
+      receivedAt: string,
+    ): Promise<'committed' | 'terminal_rejected'> => {
+      const now = receivedAt;
+      const serial = topic.startsWith(topicPrefix)
+        ? (topic.slice(topicPrefix.length).split('/')[0] ?? '')
+        : '';
+      const result = await service.ingest(topic, payload, receivedAt);
+      if (!result.ok) {
+        rejectedMessages += 1;
+        rejectionReasons[result.error] = (rejectionReasons[result.error] ?? 0) + 1;
+        const decision = rejectionLogThrottle.record(`${topic}\u0000${result.error}`);
+        if (decision.shouldLog) {
+          logger.warn('telemetry.message.rejected', {
+            topic,
+            reason: result.error,
+            ...(decision.suppressedSinceLastLog > 0
+              ? { suppressedSinceLastLog: decision.suppressedSinceLastLog }
+              : {}),
+          });
+        }
+        return 'terminal_rejected';
+      }
+
+      acceptedMessages += 1;
+      lastAcceptedAt = now;
+      const bridgeUrl = process.env.MODBUS_BRIDGE_URL?.trim();
+      const bridgeToken = process.env.MODBUS_BRIDGE_TOKEN?.trim();
+      if (bridgeUrl && bridgeToken && result.value.protocol === 'BFDB') {
+        const mappedReadings: Array<{
+          sourceIdentity: string;
+          rawPointId: string;
+          receivedAt: string;
+          metrics: unknown;
+        }> = [...(result.value.breakerReadings ?? [])]
+          .filter((reading) => reading.receivedAt === receivedAt)
+          .map((reading) => ({
+            sourceIdentity: reading.sourceIdentity,
+            rawPointId: reading.modbusPointId ?? reading.rawPointId,
+            receivedAt: reading.receivedAt,
+            metrics: reading.metrics,
+          }));
+
+        const directSamples = service
+          .snapshot()
+          .filter(
+            (item) =>
+              item.targetType === 'EQUIPMENT' &&
+              Boolean(item.sourcePointId) &&
+              item.sourceIdentity === serial &&
+              item.receivedAt === receivedAt &&
+              Boolean(item.metricBindingIds?.length),
+          );
+        const rawPacket: unknown = JSON.parse(new TextDecoder().decode(payload));
+        const rawReported =
+          rawPacket && typeof rawPacket === 'object' && 'reported' in rawPacket
+            ? rawPacket.reported
+            : null;
+        const freshPoints =
+          rawReported && typeof rawReported === 'object' && !Array.isArray(rawReported)
+            ? (rawReported as Record<string, unknown>)
+            : {};
+        const wireProfile = result.value.wireProfile ?? detectBfdbWireProfile(freshPoints);
+
+        for (const item of directSamples) {
+          const sourcePointId = item.sourcePointId!;
+          const point = item.modbusPointId
+            ? { modbusPointId: item.modbusPointId }
+            : findBfdbWirePointByBindingId(sourcePointId, freshPoints, wireProfile);
+          if (!point) continue;
+          const metrics: Record<string, { value: number }> = {};
+          for (const normalized of ['voltageV', 'currentA', 'powerW', 'energyKwh'] as const) {
+            const canonical = item.reported[normalized];
+            const rawValue =
+              canonical && typeof canonical === 'object' && !Array.isArray(canonical)
+                ? (canonical as { value?: unknown }).value
+                : canonical;
+            const numeric =
+              typeof rawValue === 'number'
+                ? rawValue
+                : typeof rawValue === 'string' && rawValue.trim()
+                  ? Number(rawValue)
+                  : Number.NaN;
+            if (Number.isFinite(numeric)) metrics[normalized] = { value: numeric };
+          }
+          if (Object.keys(metrics).length) {
+            mappedReadings.push({
+              sourceIdentity: item.sourceIdentity,
+              rawPointId: point.modbusPointId,
+              receivedAt: item.receivedAt,
+              metrics,
+            });
+          }
+        }
+
+        for (const reading of mappedReadings) {
+          if (!reading.rawPointId) continue;
+          try {
+            const response = await fetch(bridgeUrl + '/internal/accepted-breaker', {
+              method: 'POST',
+              headers: {
+                authorization: 'Bearer ' + bridgeToken,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify({
+                sourceIdentity: reading.sourceIdentity,
+                rawPointId: reading.rawPointId,
+                receivedAt: reading.receivedAt,
+                metrics: reading.metrics,
+              }),
+              signal: AbortSignal.timeout(1500),
+            });
+            if (!response.ok) {
+              logger.warn('modbus.bridge.write_rejected', { status: response.status });
+            }
+          } catch (error) {
+            logger.warn('modbus.bridge.unavailable', {
+              reason: error instanceof Error ? error.message : 'unknown',
+            });
+          }
+        }
+      }
+      return 'committed';
+    };
+
+    let modbusHydrationTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const rehydrateModbusFromCurrent = async (): Promise<boolean> => {
+      const bridgeUrl = process.env.MODBUS_BRIDGE_URL?.trim();
+      const bridgeToken = process.env.MODBUS_BRIDGE_TOKEN?.trim();
+      if (!bridgeUrl || !bridgeToken) return true;
+
+      const readings: Array<{
+        sourceIdentity: string;
+        rawPointId: string;
+        receivedAt: string;
+        metrics: Record<string, { value: number }>;
+      }> = [];
+
+      const metricRecord = (sample: TelemetrySample) => {
+        const metrics: Record<string, { value: number }> = {};
+        for (const key of ['voltageV', 'currentA', 'powerW', 'energyKwh'] as const) {
+          const raw = sample.reported[key];
+          const value =
+            raw && typeof raw === 'object' && !Array.isArray(raw)
+              ? (raw as { value?: unknown }).value
+              : raw;
+          if (typeof value === 'number' && Number.isFinite(value)) metrics[key] = { value };
+        }
+        return metrics;
+      };
+
+      for (const sample of service.snapshot()) {
+        for (const reading of sample.breakerReadings ?? []) {
+          const rawPointId = reading.modbusPointId ?? reading.rawPointId;
+          if (!rawPointId) continue;
+          readings.push({
+            sourceIdentity: reading.sourceIdentity,
+            rawPointId,
+            receivedAt: reading.receivedAt,
+            metrics: Object.fromEntries(
+              Object.entries(reading.metrics)
+                .filter(([, metric]) => metric && Number.isFinite(metric.value))
+                .map(([key, metric]) => [key, { value: metric!.value }]),
+            ),
+          });
+        }
+        if (sample.targetType === 'EQUIPMENT' && sample.modbusPointId && sample.sourcePointId) {
+          const metrics = metricRecord(sample);
+          if (Object.keys(metrics).length) {
+            readings.push({
+              sourceIdentity: sample.sourceIdentity,
+              rawPointId: sample.modbusPointId,
+              receivedAt: sample.receivedAt,
+              metrics,
+            });
+          }
+        }
+      }
+
+      for (const reading of readings) {
+        try {
+          const response = await fetch(bridgeUrl + '/internal/rehydrate-breaker', {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer ' + bridgeToken,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify(reading),
+            signal: AbortSignal.timeout(1500),
+          });
+          // 202 means state changed. 422 may mean the same/newer state was
+          // already present and is safe to treat as reconciled.
+          if (response.status !== 202 && response.status !== 422) return false;
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const scheduleModbusHydration = (attempt = 0) => {
+      void rehydrateModbusFromCurrent().then((ok) => {
+        if (ok || attempt >= 30) return;
+        modbusHydrationTimer = setTimeout(() => scheduleModbusHydration(attempt + 1), 2000);
+        modbusHydrationTimer.unref();
+      });
+    };
+    scheduleModbusHydration();
+
+    if (
+      enabled &&
+      process.env.APP_PERSISTENCE === 'mongodb' &&
+      captureProfiles.some((profile) => profile.protocol === 'MQTT')
+    ) {
+      startCanonicalProjectionDelivery(async (envelope) => {
+        if (!envelope.topic) throw new Error('CANONICAL_PROJECTION_TOPIC_REQUIRED');
+        const payload = new TextEncoder().encode(JSON.stringify(envelope.raw));
+        return processTelemetryProjection(envelope.topic, payload, envelope.receivedAt);
+      });
+    }
 
     if (enabled) {
       const brokerUrl = requireRuntimeSecret('MQTT_BROKER_URL', process.env.MQTT_BROKER_URL);
@@ -371,147 +646,20 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
             }
           }
 
-          // Transport ACK semantics end at durable capture, not at downstream LIVE work.
-          // Profiled production sources have already fsynced the raw envelope above.
-          // Legacy projection, topology lookups, historian fan-out and Modbus delivery
-          // must never hold MQTT PUBACKs and create broker-side delivery latency.
-          void (async () => {
-            const result = await service.ingest(topic, payload, receivedAt);
-            if (!result.ok) {
-              rejectedMessages += 1;
-              rejectionReasons[result.error] = (rejectionReasons[result.error] ?? 0) + 1;
-              const decision = rejectionLogThrottle.record(`${topic}\u0000${result.error}`);
-              if (decision.shouldLog) {
-                logger.warn('telemetry.message.rejected', {
-                  topic,
-                  reason: result.error,
-                  ...(decision.suppressedSinceLastLog > 0
-                    ? { suppressedSinceLastLog: decision.suppressedSinceLastLog }
-                    : {}),
-                });
-              }
-            } else {
-              acceptedMessages += 1;
-              lastAcceptedAt = now;
-              const bridgeUrl = process.env.MODBUS_BRIDGE_URL?.trim();
-              const bridgeToken = process.env.MODBUS_BRIDGE_TOKEN?.trim();
-              if (bridgeUrl && bridgeToken && result.value.protocol === 'BFDB') {
-                // The Modbus service is an optional downstream consumer of accepted,
-                // explicitly commissioned breaker metrics. History remains independent.
-                const mappedReadings: Array<{
-                  sourceIdentity: string;
-                  rawPointId: string;
-                  receivedAt: string;
-                  metrics: unknown;
-                }> = [...(result.value.breakerReadings ?? [])]
-                  // Detached LIVE work may overlap with later MQTT chunks. Correlate
-                  // Modbus fan-out with this callback's immutable transport timestamp,
-                  // never the merged hub.latest() timestamp returned by ingest().
-                  .filter((reading) => reading.receivedAt === receivedAt)
-                  .map((reading) => ({
-                    sourceIdentity: reading.sourceIdentity,
-                    rawPointId: reading.modbusPointId ?? reading.rawPointId,
-                    receivedAt: reading.receivedAt,
-                    metrics: reading.metrics,
-                  }));
-                // A physically configured breaker may have point-level Equipment
-                // bindings without a legacy BDFB shelf/frame projection.
-                // Read only accepted exact-target patches, never raw unbound points.
-                const directSamples = service
-                  .snapshot()
-                  .filter(
-                    (item) =>
-                      item.targetType === 'EQUIPMENT' &&
-                      Boolean(item.sourcePointId) &&
-                      item.sourceIdentity === serial &&
-                      item.receivedAt === receivedAt &&
-                      Boolean(item.metricBindingIds?.length),
-                  );
-                const rawPacket: unknown = JSON.parse(new TextDecoder().decode(payload));
-                const rawReported =
-                  rawPacket && typeof rawPacket === 'object' && 'reported' in rawPacket
-                    ? rawPacket.reported
-                    : null;
-                const freshPoints =
-                  rawReported && typeof rawReported === 'object' && !Array.isArray(rawReported)
-                    ? (rawReported as Record<string, unknown>)
-                    : {};
-                const wireProfile = result.value.wireProfile ?? detectBfdbWireProfile(freshPoints);
-                for (const item of directSamples) {
-                  const sourcePointId = item.sourcePointId!;
-                  const point = findBfdbWirePointByBindingId(
-                    sourcePointId,
-                    freshPoints,
-                    wireProfile,
-                  );
-                  if (!point) continue;
-                  const metrics: Record<string, { value: number }> = {};
-                  for (const normalized of [
-                    'voltageV',
-                    'currentA',
-                    'powerW',
-                    'energyKwh',
-                  ] as const) {
-                    // Forward the canonical Equipment metric. In BFDB mode power
-                    // and energy may be Site Mapper-derived and must never be
-                    // overwritten by untrusted raw P/EP fields from the gateway.
-                    const canonical = item.reported[normalized];
-                    const rawValue =
-                      canonical && typeof canonical === 'object' && !Array.isArray(canonical)
-                        ? (canonical as { value?: unknown }).value
-                        : canonical;
-                    const numeric =
-                      typeof rawValue === 'number'
-                        ? rawValue
-                        : typeof rawValue === 'string' && rawValue.trim()
-                          ? Number(rawValue)
-                          : Number.NaN;
-                    if (Number.isFinite(numeric)) metrics[normalized] = { value: numeric };
-                  }
-                  if (Object.keys(metrics).length) {
-                    mappedReadings.push({
-                      sourceIdentity: item.sourceIdentity,
-                      rawPointId: point.modbusPointId,
-                      receivedAt: item.receivedAt,
-                      metrics,
-                    });
-                  }
-                }
-                for (const reading of mappedReadings) {
-                  if (!reading.rawPointId) continue;
-                  try {
-                    const response = await fetch(bridgeUrl + '/internal/accepted-breaker', {
-                      method: 'POST',
-                      headers: {
-                        authorization: 'Bearer ' + bridgeToken,
-                        'content-type': 'application/json',
-                      },
-                      body: JSON.stringify({
-                        sourceIdentity: reading.sourceIdentity,
-                        rawPointId: reading.rawPointId,
-                        receivedAt: reading.receivedAt,
-                        metrics: reading.metrics,
-                      }),
-                      signal: AbortSignal.timeout(1500),
-                    });
-                    if (!response.ok) {
-                      logger.warn('modbus.bridge.write_rejected', { status: response.status });
-                    }
-                  } catch (error) {
-                    logger.warn('modbus.bridge.unavailable', {
-                      reason: error instanceof Error ? error.message : 'unknown',
-                    });
-                  }
-                }
-              }
-            }
-          })().catch((error) => {
-            logger.warn('telemetry.live.processing_failed', {
-              topic,
-              sourceIdentity: serial,
-              reason: error instanceof Error ? error.message : 'unknown',
+          // Profiled MQTT is projected only from the Mongo transaction outbox.
+          // Unprofiled non-production traffic keeps the legacy direct path.
+          const profiled = captureProfiles.some(
+            (profile) => profile.protocol === 'MQTT' && profile.sourceIdentity === serial,
+          );
+          if (!profiled) {
+            void processTelemetryProjection(topic, payload, receivedAt).catch((error) => {
+              logger.warn('telemetry.live.processing_failed', {
+                topic,
+                sourceIdentity: serial,
+                reason: error instanceof Error ? error.message : 'unknown',
+              });
             });
-          });
+          }
         },
       );
       source.start();
@@ -522,6 +670,7 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
       service,
       stop: async () => {
         source?.stop();
+        clearTimeout(modbusHydrationTimer);
         unsubscribeAlarmEvaluator?.();
         alarmEvaluator.stop();
         await industrialOutbox?.close();

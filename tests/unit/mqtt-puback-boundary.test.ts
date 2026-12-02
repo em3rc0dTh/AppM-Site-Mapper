@@ -7,16 +7,29 @@ const runtime = fs.readFileSync(
 );
 
 describe('MQTT PUBACK durable-capture boundary', () => {
-  it('detaches LIVE processing after durable capture so PUBACK is not held by downstream work', () => {
+  it('projects profiled MQTT from the durable canonical outbox, never directly after capture', () => {
+    const delivery = runtime.indexOf('startCanonicalProjectionDelivery(async (envelope) => {');
+    const replayProjection = runtime.indexOf(
+      'return processTelemetryProjection(envelope.topic, payload, envelope.receivedAt);',
+      delivery,
+    );
     const capture = runtime.indexOf('await industrialOutbox!.enqueue(envelope);');
-    const detached = runtime.indexOf('void (async () => {', capture);
-    const ingest = runtime.indexOf('service.ingest(topic, payload, receivedAt)', detached);
-    const liveFailure = runtime.indexOf('telemetry.live.processing_failed', ingest);
+    const profiled = runtime.indexOf('const profiled = captureProfiles.some(', capture);
+    const directGuard = runtime.indexOf('if (!profiled) {', profiled);
+    const directProjection = runtime.indexOf(
+      'void processTelemetryProjection(topic, payload, receivedAt)',
+      directGuard,
+    );
 
-    expect(capture).toBeGreaterThanOrEqual(0);
-    expect(detached).toBeGreaterThan(capture);
-    expect(ingest).toBeGreaterThan(detached);
-    expect(liveFailure).toBeGreaterThan(ingest);
+    expect(delivery).toBeGreaterThanOrEqual(0);
+    expect(replayProjection).toBeGreaterThan(delivery);
+    expect(capture).toBeGreaterThan(replayProjection);
+    expect(profiled).toBeGreaterThan(capture);
+    expect(directGuard).toBeGreaterThan(profiled);
+    expect(directProjection).toBeGreaterThan(directGuard);
+
+    const profiledSection = runtime.slice(capture, directGuard);
+    expect(profiledSection).not.toContain('processTelemetryProjection(topic, payload, receivedAt)');
   });
 
   it('keeps the production guarantee explicit: fsynced spool before PUBACK', () => {

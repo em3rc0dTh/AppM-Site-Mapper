@@ -64,6 +64,8 @@ export interface TelemetrySample {
   readonly historyCapture?: 'PERSISTED' | 'FAILED' | 'DISABLED';
   /** Exact point and metric bindings for measurements relayed by a gateway. */
   readonly sourcePointId?: string;
+  /** Frozen canonical Modbus point identity for restart-safe P2 rehydration. */
+  readonly modbusPointId?: string;
   readonly metricBindingIds?: readonly string[];
   readonly bindingId: string;
   readonly targetId: string;

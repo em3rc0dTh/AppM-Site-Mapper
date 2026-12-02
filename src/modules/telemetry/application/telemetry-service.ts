@@ -208,10 +208,12 @@ export class TelemetryService {
       );
       breakerReadings = {
         ...breakerReadings,
-        readings: await this.electricalDerivation.applyBreakerReadings(
-          calibratedReadings,
-          normalized.value.messageId,
-        ),
+        readings: this.historyWriter?.projectCanonicalSample
+          ? calibratedReadings
+          : await this.electricalDerivation.applyBreakerReadings(
+              calibratedReadings,
+              normalized.value.messageId,
+            ),
       };
     }
 
@@ -248,10 +250,16 @@ export class TelemetryService {
         : {}),
     };
 
-    // LIVE presentation must never wait for historian I/O. Publish the accepted
-    // sample immediately; history persistence proceeds independently.
-    this.hub.publish(sample);
-    void this.captureHistory(sample);
+    const primarySample =
+      normalized.value.protocol === 'BFDB' && this.historyWriter?.projectCanonicalSample
+        ? await this.projectCanonical(sample)
+        : sample;
+
+    // For BFDB, P1/P2 are the operational authority: publish only the canonical
+    // transaction result. Other protocols retain the existing non-blocking
+    // historian behavior.
+    this.hub.publish(primarySample);
+    if (primarySample === sample) void this.captureHistory(sample);
     // Point-level telemetry belongs to its canonical Equipment even when the
     // BDFB electrical path is not yet commissioned (no POWER OUTPUT AccessPort).
     // Source identity and raw point mapping must both be explicit and active.
@@ -318,14 +326,30 @@ export class TelemetryService {
           physicalLocations,
           wireProfileResolution?.effective,
         ).map((patch) => applyCurrentCalibrationToEquipmentSample(patch, byId.get(patch.targetId)));
-        const ownPatches = await this.electricalDerivation.applyEquipmentSamples(calibratedPatches);
-        for (const own of ownPatches) {
-          this.hub.publish(own);
-          void this.captureHistory(own);
+
+        if (this.historyWriter?.projectCanonicalSample) {
+          for (const patch of calibratedPatches) {
+            const own = await this.projectCanonical(patch);
+            this.hub.publish(own);
+          }
+        } else {
+          const ownPatches =
+            await this.electricalDerivation.applyEquipmentSamples(calibratedPatches);
+          for (const own of ownPatches) {
+            this.hub.publish(own);
+            void this.captureHistory(own);
+          }
         }
       }
     }
-    return success(this.hub.latest(target.id) ?? sample);
+    return success(this.hub.latest(target.id) ?? primarySample);
+  }
+
+  private async projectCanonical(sample: TelemetrySample): Promise<TelemetrySample> {
+    const projector = this.historyWriter?.projectCanonicalSample;
+    if (!projector) return sample;
+    const maxGapMs = this.integrationOptions.derivedEnergyMaxGapMs ?? 120_000;
+    return projector.call(this.historyWriter, sample, maxGapMs / 1000);
   }
 
   private async captureHistory(sample: TelemetrySample): Promise<void> {

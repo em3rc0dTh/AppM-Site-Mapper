@@ -123,6 +123,7 @@ export function buildBoundBfdbEquipmentPatches(
         bindingId: links[0]!.id,
         metricBindingIds: links.map((binding) => binding.id),
         sourcePointId: links[0]!.sourcePointId ?? point.bindingPointId,
+        modbusPointId: point.modbusPointId,
         targetId: breakerId,
         targetType: 'EQUIPMENT',
         entityId: breakerId,

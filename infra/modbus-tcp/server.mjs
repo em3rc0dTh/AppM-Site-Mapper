@@ -74,7 +74,7 @@ export class ModbusLatestState {
     return true;
   }
 
-  apply(sample, now = Date.now()) {
+  apply(sample, now = Date.now(), allowHistorical = false) {
     if (!sample || typeof sample !== 'object') return false;
     const unit = this.sourceUnits.get(sample.sourceIdentity);
     if (!unit) return false;
@@ -82,7 +82,8 @@ export class ModbusLatestState {
     if (circuit === null) return false;
     if (!sample.metrics || typeof sample.metrics !== 'object') return false;
     const timestamp = Date.parse(sample.receivedAt);
-    if (!Number.isFinite(timestamp) || Math.abs(now - timestamp) > 60000) return false;
+    if (!Number.isFinite(timestamp) || (!allowHistorical && Math.abs(now - timestamp) > 60000))
+      return false;
 
     // Validate the complete incoming sample before changing any Input Register.
     // A finite JS number may still overflow IEEE-754 FLOAT32 during Modbus encoding.
@@ -112,6 +113,11 @@ export class ModbusLatestState {
     }
     if (energyChanged) this.recomputeTotalEnergy(unit, now);
     return changed;
+  }
+
+  /** Restore P2 Current State without changing its original freshness timestamp. */
+  hydrate(sample, now = Date.now()) {
+    return this.apply(sample, now, true);
   }
 
   applyTotalSignal(unit, logicalPointId, signal) {
@@ -306,7 +312,9 @@ export function startBridge({
       reply.end(registryCsv(registry));
       return;
     }
-    if (request.method !== 'POST' || request.url !== '/internal/accepted-breaker') {
+    const acceptedPath = request.url === '/internal/accepted-breaker';
+    const hydrationPath = request.url === '/internal/rehydrate-breaker';
+    if (request.method !== 'POST' || (!acceptedPath && !hydrationPath)) {
       finish(404, 'not_found');
       return;
     }
@@ -327,7 +335,8 @@ export function startBridge({
     }
     try {
       const sample = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      finish(state.apply(sample) ? 202 : 422, 'processed');
+      const changed = hydrationPath ? state.hydrate(sample) : state.apply(sample);
+      finish(changed ? 202 : 422, hydrationPath ? 'rehydrated' : 'processed');
     } catch {
       finish(400, 'invalid_json');
     }

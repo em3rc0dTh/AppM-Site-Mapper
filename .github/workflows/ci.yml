@@ -90,6 +90,7 @@ jobs:
           APP_ENV=production
           APP_PERSISTENCE=mongodb
           TELEMETRY_ENABLED=true
+          BFDB_DERIVED_ENERGY_MAX_GAP_MS=360000
           MQTT_BROKER_URL=mqtt://mosquitto:1883
           MQTT_TOPIC_PREFIX=data/dev/
           MQTT_TOPIC_FILTER=data/dev/#

@@ -200,6 +200,74 @@ test('HTTP bridge authenticates and emits a real FC04 MBAP response', async () =
   }
 });
 
+test('rehydration preserves original timestamp and never makes stale state fresh', () => {
+  const state = new ModbusLatestState(sourceMap, 30000);
+  const now = Date.now();
+  const oldAt = new Date(now - 120000).toISOString();
+  const old = sample('EMU-BFDB-01', '0_1_1', 52.25, oldAt);
+
+  // Live ingest rejects an old sample, while the private hydration path accepts it.
+  assert.equal(state.apply(old, now), false);
+  assert.equal(state.hydrate(old, now), true);
+
+  // Original timestamp is preserved, so the hydrated value is still stale now.
+  assert.equal(handleFrame(command(1, 0, 2), state, now).readFloatBE(9), 0);
+
+  // The same stored state was valid at its original time; no timestamp was rewritten.
+  assert.equal(
+    handleFrame(command(1, 0, 2), state, Date.parse(oldAt) + 1000).readFloatBE(9),
+    52.25,
+  );
+});
+
+test('HTTP rehydration endpoint is private and accepts historical P2 state', async () => {
+  const app = startBridge({
+    sourceMap,
+    token: TOKEN,
+    staleMs: 30000,
+    modbusHost: '127.0.0.1',
+    modbusPort: 0,
+    ingestHost: '127.0.0.1',
+    ingestPort: 0,
+  });
+  await Promise.all([
+    new Promise((resolve) => app.modbus.once('listening', resolve)),
+    new Promise((resolve) => app.ingest.once('listening', resolve)),
+  ]);
+  const ingestBase = 'http://127.0.0.1:' + app.ingest.address().port;
+  const oldAt = new Date(Date.now() - 120000).toISOString();
+  try {
+    assert.equal(
+      (
+        await fetch(ingestBase + '/internal/rehydrate-breaker', {
+          method: 'POST',
+          body: '{}',
+        })
+      ).status,
+      401,
+    );
+    const response = await fetch(ingestBase + '/internal/rehydrate-breaker', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer ' + TOKEN,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(sample('EMU-BFDB-01', '0_1_1', 51.75, oldAt)),
+    });
+    assert.equal(response.status, 202);
+
+    // Stale remains stale at current time.
+    const nowReply = handleFrame(command(1, 0, 2), app.state, Date.now());
+    assert.equal(nowReply.readFloatBE(9), 0);
+
+    // But the stored value/timestamp are intact.
+    const historicalReply = handleFrame(command(1, 0, 2), app.state, Date.parse(oldAt) + 1000);
+    assert.equal(historicalReply.readFloatBE(9), 51.75);
+  } finally {
+    await app.close();
+  }
+});
+
 test('legacy 4x24 layout remains available as an explicit compatibility mode', () => {
   assert.equal(rawPointIndex('0_1_1', 'panels-4x24'), 0);
   assert.equal(rawPointIndex('0_2_1', 'panels-4x24'), 24);

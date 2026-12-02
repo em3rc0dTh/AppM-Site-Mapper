@@ -25,6 +25,20 @@ jobs:
       MODBUS_SOURCE_UNITS_JSON: '{"CI-BFDB-01":1}'
     steps:
       - uses: actions/checkout@v4
+      - name: Compile hardening Python and validate contracts
+        run: |
+          python -m compileall -q infra/telemetry-store infra/storage-guardian infra/telemetry-archive
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          data=json.loads(Path("infra/telemetry-store/p11-gates.json").read_text())
+          assert data["contract"]=="P11"
+          ids=[g["gateId"] for g in data["gates"]]
+          assert len(ids)==len(set(ids))
+          assert {"X-01","X-02","X-03"}.issubset(ids)
+          print(f"P11 gates: {len(ids)}")
+          PY
+
       - name: Start disposable TimescaleDB and telemetry store
         run: |
           docker compose -f docker-compose.telemetry.yml up -d --build timescaledb telemetry-store
@@ -37,7 +51,48 @@ jobs:
         run: |
           container="$(docker compose -f docker-compose.telemetry.yml ps -q telemetry-store)"
           docker cp infra/telemetry-store/snmp_atomic_integration.py "$container:/app/snmp_atomic_integration.py"
+          docker cp infra/telemetry-store/canonical_atomic_integration.py "$container:/app/canonical_atomic_integration.py"
+          docker cp infra/telemetry-store/rollup_history_integration.py "$container:/app/rollup_history_integration.py"
+          docker cp infra/telemetry-store/migration_integration.py "$container:/app/migration_integration.py"
+          docker cp infra/telemetry-store/lifecycle_integration.py "$container:/app/lifecycle_integration.py"
+          docker cp infra/telemetry-store/acceptance_integration.py "$container:/app/acceptance_integration.py"
           docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python snmp_atomic_integration.py
+          docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python canonical_atomic_integration.py
+          docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python rollup_history_integration.py
+          docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python migration_integration.py
+          docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python lifecycle_integration.py
+          docker compose -f docker-compose.telemetry.yml exec -T telemetry-store python acceptance_integration.py
+
+      - name: Certify P7 archive commit and isolated restore
+        run: |
+          docker compose -f docker-compose.telemetry.yml --profile archive build telemetry-archive
+          docker compose -f docker-compose.telemetry.yml --profile archive run --rm \
+            -v "$PWD/infra/telemetry-archive/archive_integration.py:/app/archive_integration.py:ro" \
+            --entrypoint python telemetry-archive /app/archive_integration.py
+
+      - name: Certify P10 measured capacity profile and drift
+        run: |
+          docker compose -f docker-compose.telemetry.yml --profile guardian build storage-guardian
+          docker compose -f docker-compose.telemetry.yml --profile guardian run --rm \
+            -v "$PWD/infra/storage-guardian/capacity_integration.py:/app/capacity_integration.py:ro" \
+            --entrypoint python storage-guardian /app/capacity_integration.py
+
+      - name: Certify frozen Modbus v1.3 wire contract
+        run: |
+          node scripts/operations/verify-modbus-v1-3-contract.mjs
+          node --test infra/modbus-tcp/point-registry.test.mjs infra/modbus-tcp/server.test.mjs
+
+      - name: Certify P6 operator controls and failure injection
+        run: |
+          docker compose -f docker-compose.telemetry.yml --profile guardian run --rm \
+            -v "$PWD/infra/storage-guardian/guardian_controls_integration.py:/app/guardian_controls_integration.py:ro" \
+            --entrypoint python storage-guardian /app/guardian_controls_integration.py
+
+      - name: Certify P6 P8 RAW Retirement Golden Path on disposable chunk
+        run: |
+          docker compose -f docker-compose.telemetry.yml --profile guardian run --rm \
+            -v "$PWD/infra/storage-guardian/guardian_integration.py:/app/guardian_integration.py:ro" \
+            --entrypoint python storage-guardian /app/guardian_integration.py
       - name: Sanitize failure diagnostics
         if: failure()
         run: docker compose -f docker-compose.telemetry.yml logs --tail=40 telemetry-store timescaledb

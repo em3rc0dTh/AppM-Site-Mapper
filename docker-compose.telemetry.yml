@@ -41,7 +41,7 @@ services:
     restart: 'no'
 
   timescaledb:
-    image: timescale/timescaledb:latest-pg16
+    image: timescale/timescaledb:2.32.2-pg16
     environment:
       POSTGRES_DB: site_mapper_telemetry
       POSTGRES_USER: site_mapper
@@ -74,6 +74,8 @@ services:
       SITE_MAPPER_MFA_REQUIRED: '${SITE_MAPPER_MFA_REQUIRED:-false}'
       PASSWORD_BREACH_MODE: '${PASSWORD_BREACH_MODE:-local}'
       TELEMETRY_ENABLED: '${TELEMETRY_ENABLED:-false}'
+      # P1 Energy integration gap is deployment-certified. Production must set it explicitly.
+      BFDB_DERIVED_ENERGY_MAX_GAP_MS: '${BFDB_DERIVED_ENERGY_MAX_GAP_MS:-}'
       # Automatic telemetry-loss monitoring is SHADOW unless field acceptance enables it.
       TELEMETRY_WATCH_MODE: '${TELEMETRY_WATCH_MODE:-shadow}'
       TELEMETRY_WATCH_LOSS_AFTER_MS: '${TELEMETRY_WATCH_LOSS_AFTER_MS:-900000}'
@@ -143,6 +145,50 @@ services:
       - '127.0.0.1:18082:18082'
     volumes:
       - site_mapper_modbus_registry_data:/data
+    restart: unless-stopped
+
+  telemetry-archive:
+    profiles: ['archive']
+    build:
+      context: ./infra/telemetry-archive
+    environment:
+      TIMESCALE_DSN: 'postgresql://site_mapper:${TIMESCALE_DB_PASSWORD:?Set a private TimescaleDB password (URL-safe)}@timescaledb:5432/site_mapper_telemetry'
+      MONGODB_URI: mongodb://mongodb:27017/?replicaSet=rs0&directConnection=true
+      MONGODB_DB_NAME: '${MONGODB_DB_NAME:-seed-01}'
+      ARCHIVE_ROOT: /archive
+      OPERATIONAL_STORAGE_PATH: /timescale-data
+    volumes:
+      - site_mapper_timescale_data:/timescale-data:ro
+      - '${TELEMETRY_ARCHIVE_PATH:-./.telemetry-archive}:/archive'
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      telemetry-store:
+        condition: service_started
+    command: ['--help']
+    restart: 'no'
+
+  storage-guardian:
+    profiles: ['guardian']
+    build:
+      context: ./infra/storage-guardian
+    environment:
+      TIMESCALE_DSN: 'postgresql://site_mapper:${TIMESCALE_DB_PASSWORD:?Set a private TimescaleDB password (URL-safe)}@timescaledb:5432/site_mapper_telemetry'
+      MONGODB_URI: mongodb://mongodb:27017/?replicaSet=rs0&directConnection=true
+      MONGODB_DB_NAME: '${MONGODB_DB_NAME:-seed-01}'
+      TELEMETRY_STORE_URL: http://telemetry-store:8080
+      TELEMETRY_STORE_TOKEN: '${TELEMETRY_STORE_TOKEN:?Set a private telemetry store bearer}'
+      GUARDIAN_STORAGE_PATH: /timescale-data
+      GUARDIAN_STORAGE_DOMAIN: '${GUARDIAN_STORAGE_DOMAIN:-timescale-primary}'
+      GUARDIAN_MODE: '${GUARDIAN_MODE:-OBSERVE}'
+      GUARDIAN_OBSERVE_INTERVAL_SECONDS: '${GUARDIAN_OBSERVE_INTERVAL_SECONDS:-60}'
+    volumes:
+      - site_mapper_timescale_data:/timescale-data:ro
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      telemetry-store:
+        condition: service_started
     restart: unless-stopped
 
   snmp-collector:

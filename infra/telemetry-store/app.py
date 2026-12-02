@@ -1,4 +1,42 @@
 from industrial import insert_industrial, query_industrial
+from canonical import CanonicalConflict, project_canonical_sample, query_current_samples, upsert_current_state
+from history_router import (
+    HistoryQueryError,
+    parse_range,
+    query_history as query_canonical_history,
+    query_history_legacy_aggregate,
+    record_watermark,
+)
+from rollups import advance_lifecycle, materialize_coarse, materialize_hourly
+from lifecycle import (
+    LifecycleConflict,
+    archive_committed as lifecycle_archive_committed,
+    audit_safety as audit_lifecycle_safety,
+    freeze_range as freeze_lifecycle_range,
+    mark_retirement_ready,
+)
+from acceptance import (
+    AcceptanceConflict,
+    add_artifact as acceptance_add_artifact,
+    authorize_guardian as acceptance_authorize_guardian,
+    finalize_run as acceptance_finalize_run,
+    record_gate as acceptance_record_gate,
+    revoke_authorization as acceptance_revoke_authorization,
+    start_run as acceptance_start_run,
+)
+from migration import (
+    MigrationConflict,
+    backfill_hourly,
+    complete_run,
+    compose_permanent_tiers,
+    freeze_verified_hourly,
+    get_run,
+    reconstruct_legacy_intervals,
+    seed_current_state,
+    seed_energy_baselines,
+    start_run,
+    transition_mode,
+)
 import hmac
 import hashlib
 import math
@@ -28,6 +66,33 @@ MAX_READINGS = 256
 ACCESS_TOKEN = os.getenv("TELEMETRY_STORE_TOKEN", "").strip()
 if os.getenv("STORE_ENV") == "production" and len(ACCESS_TOKEN) < 32:
     raise RuntimeError("Production telemetry store requires TELEMETRY_STORE_TOKEN (>=32 chars)")
+
+
+PRIMARY_READ_MODES = {"NEW_READ_PRIMARY", "RETENTION_ELIGIBLE"}
+
+
+def telemetry_read_mode():
+    """Return the latest migration read mode.
+
+    No migration run means legacy reads. This keeps rollout additive until P5
+    explicitly authorizes NEW_READ_PRIMARY.
+    """
+    with psycopg.connect(DSN) as conn:
+        row = conn.execute(
+            """
+            SELECT mode
+            FROM telemetry_migration_runs
+            WHERE status IN ('RUNNING','COMPLETED')
+            ORDER BY started_at DESC, updated_at DESC
+            LIMIT 1
+            """,
+            (),
+        ).fetchone()
+    return row[0] if row else "LEGACY_ONLY"
+
+
+def canonical_reads_primary():
+    return telemetry_read_mode() in PRIMARY_READ_MODES
 
 
 def record(value):
@@ -160,6 +225,8 @@ def insert_samples(payload):
     with psycopg.connect(DSN, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.executemany(sql, rows)
+        record_watermark(conn, min(row[0] for row in rows))
+        record_watermark(conn, max(row[0] for row in rows))
 
     return len(rows)
 
@@ -181,6 +248,8 @@ def insert_entity_sample(sample):
           (target_id, target_type, source_identity, binding_id, received_at, sample)
           VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
           (target_id, target_type, source, binding, received, Jsonb(sample)))
+        upsert_current_state(conn, sample)
+        record_watermark(conn, received, "telemetry_entity_samples")
     return 1
 
 
@@ -334,6 +403,8 @@ def insert_snmp_batch(payload):
                 (target_id, target_type, source_identity, binding_id, received_at, sample)
               VALUES (%s, 'ACCESS_PORT', %s, %s, %s, %s)
             """, (target, source, binding, received, Jsonb(sample)))
+            upsert_current_state(conn, sample)
+            record_watermark(conn, received, "telemetry_entity_samples")
             update_existing_snmp_energy_state(
                 conn, target, source, received, normalized
             )
@@ -349,34 +420,104 @@ def insert_snmp_batch(payload):
     return {"status": "committed", "acceptedFeeds": len(checked)}
 
 
-def query_latest_entity_samples(target_ids, target_type):
-    """Recover latest metric packets per target; no made-up readings."""
+def _query_latest_entity_samples_legacy(target_ids, target_type):
+    """Pre-P2 restart recovery used only before the migration read cutover."""
     if not target_ids or len(target_ids) > 64:
         raise ValueError("invalid target ids")
     with psycopg.connect(DSN) as conn:
-        rows = conn.execute("""SELECT recent.sample
-        FROM (SELECT %s::text AS target_type) cfg
-        CROSS JOIN unnest(%s::text[]) AS requested(target_id)
-        CROSS JOIN LATERAL (
-          SELECT s.sample, s.received_at
-          FROM telemetry_entity_samples AS s
-          WHERE s.target_type = cfg.target_type
-            AND s.target_id = requested.target_id
-            AND s.received_at >= NOW() - INTERVAL '7 days'
-          ORDER BY s.received_at DESC
-          LIMIT 4
-        ) recent
-        ORDER BY recent.received_at ASC""",
-            (target_type, target_ids)).fetchall()
+        rows = conn.execute(
+            """SELECT recent.sample
+            FROM (SELECT %s::text AS target_type) cfg
+            CROSS JOIN unnest(%s::text[]) AS requested(target_id)
+            CROSS JOIN LATERAL (
+              SELECT s.sample, s.received_at
+              FROM telemetry_entity_samples AS s
+              WHERE s.target_type = cfg.target_type
+                AND s.target_id = requested.target_id
+                AND s.received_at >= NOW() - INTERVAL '7 days'
+              ORDER BY s.received_at DESC
+              LIMIT 4
+            ) recent
+            ORDER BY recent.received_at ASC""",
+            (target_type, target_ids),
+        ).fetchall()
     return [row[0] for row in rows]
 
 
+def query_latest_entity_samples(target_ids, target_type):
+    """P5-governed read cutover.
+
+    Before NEW_READ_PRIMARY the legacy bounded scan remains primary. After
+    cutover, P2 is the only current-state source and RAW/history is never used
+    as a silent fallback.
+    """
+    if canonical_reads_primary():
+        return query_current_samples(DSN, target_ids, target_type)
+    return _query_latest_entity_samples_legacy(target_ids, target_type)
+
+
+def _canonical_history_sample(target_id, target_type, point, ordinal):
+    provenance = point.get("provenance") or {}
+    source = provenance.get("sourceIdentity") or "CANONICAL"
+    bucket_start = point["bucketStart"]
+    bucket_end = point["bucketEnd"]
+    reported = {}
+
+    for source_key, target_key, unit in (
+        ("voltage", "voltageV", "V"),
+        ("current", "currentA", "A"),
+        ("power", "powerW", "W"),
+    ):
+        stats = point.get(source_key) or {}
+        value = stats.get("avgValue")
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            reported[target_key] = {
+                "value": float(value),
+                "unit": unit,
+                "observedAt": bucket_start,
+            }
+
+    energy = point.get("energy") or {}
+    delta = energy.get("energyDeltaKwh")
+    if isinstance(delta, (int, float)) and math.isfinite(delta):
+        reported["energyDeltaKwh"] = {
+            "value": float(delta),
+            "unit": "kWh",
+            "observedAt": bucket_start,
+        }
+
+    return {
+        "bindingId": f"canonical-history:{target_id}:{ordinal}",
+        "targetId": target_id,
+        "targetType": target_type,
+        "entityId": target_id,
+        "entityKind": target_type,
+        "sourceIdentity": source,
+        "reported": reported,
+        "receivedAt": bucket_end,
+        "sourceObservedAt": bucket_start,
+        "protocol": "BFDB",
+    }
+
+
 def query_entity_history(target_id, target_type, window):
+    if target_type == "EQUIPMENT" and canonical_reads_primary():
+        start, end = parse_range({"window": [window]})
+        result = query_canonical_history(
+            DSN,
+            target_id,
+            start,
+            end,
+            "AUTO",
+            1000,
+        )
+        return [
+            _canonical_history_sample(target_id, target_type, point, index)
+            for index, point in enumerate(result["points"])
+        ]
+
     interval, bucket = WINDOWS[window]
-    # One last packet per source/binding per bucket, not an invented average
-    # of incompatible metrics. Calculate bucket once: psycopg creates separate
-    # PostgreSQL parameters for repeated %s, even if the same value is passed.
-    # DISTINCT ON must use exactly the same expression as the first ORDER BY.
+    # Legacy compatibility before P5 read-primary cutover.
     with psycopg.connect(DSN) as conn:
         rows = conn.execute("""SELECT sample FROM (
           SELECT DISTINCT ON (bucket, source_identity, binding_id)
@@ -391,6 +532,68 @@ def query_entity_history(target_id, target_type, window):
           LIMIT 1000
         ) recent ORDER BY received_at ASC""", (bucket, target_id, target_type, interval)).fetchall()
     return [row[0] for row in rows]
+
+
+def _resolve_energy_identities(serial, raw_point_ids):
+    """Resolve current BFDB source-point identities to canonical breaker energy identities.
+
+    P2 is preferred so the mapping survives RAW retirement. Recent RAW is a
+    pre-cutover/repair fallback only for mapping evidence.
+    """
+    if not raw_point_ids:
+        return {}
+    with psycopg.connect(DSN) as conn:
+        rows = conn.execute(
+            """
+            WITH direct AS (
+              SELECT cs.sample->>'sourcePointId' AS raw_point_id,
+                     cs.target_id AS energy_identity_id,
+                     cs.received_at
+              FROM telemetry_current_state AS cs
+              WHERE cs.source_identity = %s
+                AND cs.target_type = 'EQUIPMENT'
+                AND cs.sample->>'sourcePointId' IS NOT NULL
+            ),
+            nested AS (
+              SELECT reading->>'rawPointId' AS raw_point_id,
+                     reading->>'breakerId' AS energy_identity_id,
+                     cs.received_at
+              FROM telemetry_current_state AS cs
+              CROSS JOIN LATERAL jsonb_array_elements(
+                CASE
+                  WHEN jsonb_typeof(cs.sample->'breakerReadings') = 'array'
+                    THEN cs.sample->'breakerReadings'
+                  ELSE '[]'::jsonb
+                END
+              ) AS reading
+              WHERE cs.source_identity = %s
+            ),
+            raw_fallback AS (
+              SELECT raw_point_id,
+                     breaker_id AS energy_identity_id,
+                     received_at
+              FROM telemetry_samples
+              WHERE source_identity = %s
+                AND raw_point_id = ANY(%s)
+                AND breaker_id IS NOT NULL
+            ),
+            candidates AS (
+              SELECT * FROM direct
+              UNION ALL
+              SELECT * FROM nested
+              UNION ALL
+              SELECT * FROM raw_fallback
+            )
+            SELECT DISTINCT ON (raw_point_id)
+              raw_point_id, energy_identity_id
+            FROM candidates
+            WHERE raw_point_id = ANY(%s)
+              AND energy_identity_id IS NOT NULL
+            ORDER BY raw_point_id, received_at DESC
+            """,
+            (serial, serial, serial, raw_point_ids, raw_point_ids),
+        ).fetchall()
+    return {row[0]: row[1] for row in rows}
 
 
 
@@ -594,6 +797,22 @@ def query_history(serial, window, raw_point_ids):
     if window not in WINDOWS:
         raise ValueError("unsupported window")
 
+    if canonical_reads_primary() and raw_point_ids:
+        mapping = _resolve_energy_identities(serial, raw_point_ids)
+        requested = set(raw_point_ids)
+        if set(mapping) != requested:
+            raise HistoryQueryError("AMBIGUOUS_IDENTITY")
+        identities = [mapping[raw_point_id] for raw_point_id in raw_point_ids]
+        start, end = parse_range({"window": [window]})
+        return query_history_legacy_aggregate(
+            DSN,
+            identities,
+            start,
+            end,
+            "AUTO",
+            1000,
+        )
+
     interval, bucket = WINDOWS[window]
     params = [bucket, serial, interval]
     raw_filter = ""
@@ -678,8 +897,39 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"status": "unavailable"})
             return
 
-        if parsed.path in ("/history", "/entity-history", "/entity-latest", "/snmp-feed-series", "/snmp-feed-energy-total", "/industrial-history") and not self.authorized():
+        if parsed.path in ("/history", "/entity-history", "/entity-latest", "/snmp-feed-series", "/snmp-feed-energy-total", "/industrial-history", "/canonical-history") and not self.authorized():
             self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+            return
+
+        if parsed.path == "/canonical-history":
+            query = parse_qs(parsed.query)
+            identity = text_value(query.get("energyIdentityId", [None])[0])
+            requested = text_value(query.get("resolution", ["AUTO"])[0]) or "AUTO"
+            try:
+                point_budget = int(query.get("pointBudget", ["1000"])[0])
+                start, end = parse_range(query)
+                if not identity:
+                    raise ValueError("energyIdentityId is required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    query_canonical_history(
+                        DSN, identity, start, end, requested, point_budget
+                    ),
+                )
+            except HistoryQueryError as error:
+                status = (
+                    HTTPStatus.NOT_FOUND
+                    if error.code == "NO_DATA"
+                    else HTTPStatus.CONFLICT
+                )
+                self.send_json(status, {"error": error.code})
+            except (TypeError, ValueError):
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid canonical history query"})
+            except Exception:
+                self.send_json(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "HISTORY_STORE_UNAVAILABLE"},
+                )
             return
 
         if parsed.path == "/industrial-history":
@@ -750,6 +1000,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 self.send_json(HTTPStatus.OK, {"samples": query_entity_history(target_id, target_type, window)})
+            except HistoryQueryError as error:
+                status = HTTPStatus.NOT_FOUND if error.code == "NO_DATA" else HTTPStatus.CONFLICT
+                self.send_json(status, {"error": error.code})
             except Exception:
                 self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "entity history query failed"})
             return
@@ -779,11 +1032,24 @@ class Handler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {"serial": serial, "window": window, "points": points},
             )
+        except HistoryQueryError as error:
+            status = HTTPStatus.NOT_FOUND if error.code == "NO_DATA" else HTTPStatus.CONFLICT
+            self.send_json(status, {"error": error.code})
         except Exception:
             self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "history query failed"})
 
     def do_POST(self):
-        if urlparse(self.path).path not in ("/samples", "/snmp-batch", "/industrial-batch"):
+        if urlparse(self.path).path not in (
+            "/samples", "/snmp-batch", "/industrial-batch", "/canonical-sample",
+            "/rollups/materialize", "/rollups/lifecycle",
+            "/migration/start", "/migration/seed", "/migration/backfill",
+            "/migration/mode", "/migration/freeze", "/migration/complete",
+            "/lifecycle/freeze", "/lifecycle/archive",
+            "/lifecycle/ready", "/lifecycle/audit",
+            "/acceptance/start", "/acceptance/gate",
+            "/acceptance/artifact", "/acceptance/finalize",
+            "/acceptance/authorize", "/acceptance/revoke-authorization"
+        ):
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
         if not self.authorized():
@@ -801,6 +1067,351 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             payload = json.loads(self.rfile.read(length))
+            if urlparse(self.path).path == "/acceptance/start":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid acceptance start")
+                required_text = (
+                    "releaseSha", "environmentId", "storageDomain",
+                    "schemaVersion", "capacityProfileId",
+                    "modbusContractVersion", "modbusContractSha256",
+                    "operatorIdentity"
+                )
+                values = {key: text_value(body.get(key)) for key in required_text}
+                if any(not values[key] for key in required_text):
+                    raise ValueError("acceptance identity fields required")
+                self.send_json(
+                    HTTPStatus.CREATED,
+                    acceptance_start_run(
+                        DSN,
+                        values["releaseSha"],
+                        values["environmentId"],
+                        values["storageDomain"],
+                        values["schemaVersion"],
+                        values["capacityProfileId"],
+                        values["modbusContractVersion"],
+                        values["modbusContractSha256"],
+                        record(body.get("configHashes")) or {},
+                        record(body.get("applicabilityContext")) or {},
+                        values["operatorIdentity"],
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/acceptance/gate":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid acceptance gate")
+                run_id = text_value(body.get("acceptanceRunId"))
+                gate_id = text_value(body.get("gateId"))
+                result_value = text_value(body.get("result"))
+                owner = text_value(body.get("owner"))
+                if not run_id or not gate_id or not result_value or not owner:
+                    raise ValueError("acceptance gate fields required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    acceptance_record_gate(
+                        DSN,
+                        run_id,
+                        gate_id,
+                        result_value,
+                        record(body.get("evidence")) or {},
+                        owner,
+                        tolerance=record(body.get("tolerance")) or {},
+                        applicability=record(body.get("applicability")) or {},
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/acceptance/artifact":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid acceptance artifact")
+                run_id = text_value(body.get("acceptanceRunId"))
+                artifact_type = text_value(body.get("artifactType"))
+                artifact_ref = text_value(body.get("artifactRef"))
+                digest = text_value(body.get("sha256"))
+                if not run_id or not artifact_type or not artifact_ref:
+                    raise ValueError("acceptance artifact fields required")
+                acceptance_add_artifact(
+                    DSN,
+                    run_id,
+                    artifact_type,
+                    artifact_ref,
+                    sha256=digest,
+                    metadata=record(body.get("metadata")) or {},
+                )
+                self.send_json(HTTPStatus.OK, {"accepted": True})
+                return
+            if urlparse(self.path).path == "/acceptance/finalize":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid acceptance finalize")
+                run_id = text_value(body.get("acceptanceRunId"))
+                if not run_id:
+                    raise ValueError("acceptanceRunId required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    acceptance_finalize_run(DSN, run_id),
+                )
+                return
+            if urlparse(self.path).path == "/acceptance/authorize":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid acceptance authorization")
+                run_id = text_value(body.get("acceptanceRunId"))
+                authorized_by = text_value(body.get("authorizedBy"))
+                authorization_ref = text_value(body.get("authorizationRef"))
+                datasets = body.get("datasetAllowlist")
+                if (
+                    not run_id or not authorized_by or not authorization_ref
+                    or not isinstance(datasets, list)
+                    or not all(isinstance(item, str) and item.strip() for item in datasets)
+                ):
+                    raise ValueError("invalid Guardian authorization fields")
+                self.send_json(
+                    HTTPStatus.CREATED,
+                    acceptance_authorize_guardian(
+                        DSN,
+                        run_id,
+                        [item.strip() for item in datasets],
+                        authorized_by,
+                        authorization_ref,
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/acceptance/revoke-authorization":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid authorization revocation")
+                authorization_id = text_value(body.get("authorizationId"))
+                actor = text_value(body.get("actor"))
+                reason = text_value(body.get("reason"))
+                if not authorization_id or not actor or not reason:
+                    raise ValueError("authorization revocation fields required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    acceptance_revoke_authorization(
+                        DSN, authorization_id, actor, reason
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/lifecycle/freeze":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid lifecycle freeze")
+                dataset = text_value(body.get("dataset"))
+                start = timestamp(body.get("from"))
+                end = timestamp(body.get("to"))
+                actor = text_value(body.get("actor"))
+                reason = text_value(body.get("reason")) or "P8 freeze barrier"
+                if not dataset or start is None or end is None:
+                    raise ValueError("invalid lifecycle freeze fields")
+                self.send_json(
+                    HTTPStatus.OK,
+                    freeze_lifecycle_range(
+                        DSN, dataset, start, end, actor=actor, reason=reason
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/lifecycle/archive":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid lifecycle archive")
+                lifecycle_id = text_value(body.get("lifecycleRangeId"))
+                archive_id = text_value(body.get("archiveId"))
+                actor = text_value(body.get("actor"))
+                if not lifecycle_id:
+                    raise ValueError("lifecycleRangeId required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    lifecycle_archive_committed(
+                        DSN,
+                        lifecycle_id,
+                        archive_id=archive_id,
+                        actor=actor,
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/lifecycle/ready":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid lifecycle ready")
+                lifecycle_id = text_value(body.get("lifecycleRangeId"))
+                storage_domain = (
+                    text_value(body.get("storageDomain")) or "timescale-primary"
+                )
+                actor = text_value(body.get("actor"))
+                if not lifecycle_id:
+                    raise ValueError("lifecycleRangeId required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    mark_retirement_ready(
+                        DSN,
+                        lifecycle_id,
+                        storage_domain=storage_domain,
+                        actor=actor,
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/lifecycle/audit":
+                body = record(payload) or {}
+                storage_domain = (
+                    text_value(body.get("storageDomain")) or "timescale-primary"
+                )
+                self.send_json(
+                    HTTPStatus.OK,
+                    audit_lifecycle_safety(DSN, storage_domain),
+                )
+                return
+            if urlparse(self.path).path == "/migration/start":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration start")
+                release_id = text_value(body.get("releaseId"))
+                operator = text_value(body.get("operatorIdentity"))
+                t0 = timestamp(body.get("t0")) if body.get("t0") is not None else None
+                if not release_id:
+                    raise ValueError("releaseId required")
+                self.send_json(
+                    HTTPStatus.CREATED,
+                    start_run(
+                        DSN,
+                        release_id,
+                        operator_identity=operator,
+                        t0=t0,
+                        source_capture_inventory=record(body.get("sourceCaptureInventory")),
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/migration/seed":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration seed")
+                run_id = text_value(body.get("migrationRunId"))
+                action = text_value(body.get("action"))
+                if not run_id:
+                    raise ValueError("migrationRunId required")
+                if action == "energy-baseline":
+                    result = seed_energy_baselines(DSN, run_id)
+                elif action == "legacy-intervals":
+                    historical_max_gap = body.get("historicalMaxGapSeconds")
+                    if (
+                        isinstance(historical_max_gap, bool)
+                        or not isinstance(historical_max_gap, int)
+                    ):
+                        raise ValueError(
+                            "historicalMaxGapSeconds is required for legacy interval reconstruction"
+                        )
+                    result = reconstruct_legacy_intervals(
+                        DSN,
+                        run_id,
+                        historical_max_gap,
+                    )
+                elif action == "current":
+                    result = seed_current_state(DSN, run_id)
+                else:
+                    raise ValueError("invalid migration seed action")
+                self.send_json(HTTPStatus.OK, result)
+                return
+            if urlparse(self.path).path == "/migration/backfill":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration backfill")
+                run_id = text_value(body.get("migrationRunId"))
+                phase = text_value(body.get("phase"))
+                start = timestamp(body.get("from"))
+                end = timestamp(body.get("to"))
+                if not run_id or start is None or end is None:
+                    raise ValueError("invalid migration backfill range")
+                if phase == "hourly":
+                    result = backfill_hourly(
+                        DSN,
+                        run_id,
+                        start,
+                        end,
+                        int(body.get("chunkHours", 24)),
+                    )
+                elif phase == "coarse":
+                    result = compose_permanent_tiers(DSN, run_id, start, end)
+                else:
+                    raise ValueError("invalid migration backfill phase")
+                self.send_json(HTTPStatus.OK, result)
+                return
+            if urlparse(self.path).path == "/migration/freeze":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration freeze")
+                run_id = text_value(body.get("migrationRunId"))
+                start = timestamp(body.get("from"))
+                end = timestamp(body.get("to"))
+                if not run_id or start is None or end is None:
+                    raise ValueError("invalid migration freeze range")
+                self.send_json(
+                    HTTPStatus.OK,
+                    freeze_verified_hourly(DSN, run_id, start, end),
+                )
+                return
+            if urlparse(self.path).path == "/migration/mode":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration mode")
+                run_id = text_value(body.get("migrationRunId"))
+                target = text_value(body.get("targetMode"))
+                if not run_id or not target:
+                    raise ValueError("migration mode fields required")
+                self.send_json(HTTPStatus.OK, transition_mode(DSN, run_id, target))
+                return
+            if urlparse(self.path).path == "/migration/complete":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration completion")
+                run_id = text_value(body.get("migrationRunId"))
+                if not run_id:
+                    raise ValueError("migrationRunId required")
+                self.send_json(HTTPStatus.OK, complete_run(DSN, run_id))
+                return
+            if urlparse(self.path).path == "/rollups/materialize":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid rollup request")
+                resolution = text_value(body.get("resolution"))
+                start = timestamp(body.get("from"))
+                end = timestamp(body.get("to"))
+                lifecycle = text_value(body.get("lifecycle")) or "OPEN"
+                if (
+                    resolution not in ("HOURLY", "DAILY", "MONTHLY")
+                    or start is None or end is None
+                    or lifecycle not in ("OPEN", "FINALIZED")
+                ):
+                    raise ValueError("invalid rollup materialization request")
+                result = (
+                    materialize_hourly(DSN, start, end, lifecycle)
+                    if resolution == "HOURLY"
+                    else materialize_coarse(DSN, resolution, start, end, lifecycle)
+                )
+                self.send_json(HTTPStatus.OK, result)
+                return
+            if urlparse(self.path).path == "/rollups/lifecycle":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid lifecycle request")
+                resolution = text_value(body.get("resolution"))
+                start = timestamp(body.get("from"))
+                end = timestamp(body.get("to"))
+                target = text_value(body.get("target"))
+                if (
+                    resolution not in ("HOURLY", "DAILY", "MONTHLY")
+                    or start is None or end is None
+                    or target not in ("FINALIZED", "VERIFIED", "FROZEN")
+                ):
+                    raise ValueError("invalid rollup lifecycle request")
+                self.send_json(
+                    HTTPStatus.OK,
+                    advance_lifecycle(DSN, resolution, start, end, target),
+                )
+                return
+            if urlparse(self.path).path == "/canonical-sample":
+                self.send_json(HTTPStatus.ACCEPTED, project_canonical_sample(DSN, payload))
+                return
             if urlparse(self.path).path == "/industrial-batch":
                 self.send_json(HTTPStatus.ACCEPTED, {"accepted": insert_industrial(DSN, payload)})
                 return
@@ -816,7 +1427,14 @@ class Handler(BaseHTTPRequestHandler):
             elif not isinstance(payload, dict) or "entitySample" not in payload:
                 raise ValueError("invalid sample envelope")
             self.send_json(HTTPStatus.ACCEPTED, {"accepted": inserted})
-        except (SnmpBatchConflict, SnmpBatchOutOfOrder) as error:
+        except (
+            SnmpBatchConflict,
+            SnmpBatchOutOfOrder,
+            CanonicalConflict,
+            MigrationConflict,
+            LifecycleConflict,
+            AcceptanceConflict,
+        ) as error:
             self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
         except ValueError as error:
             self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
@@ -834,6 +1452,16 @@ if __name__ == "__main__":
         conn.execute(Path(__file__).with_name("004-industrial-observations.sql").read_text())
         conn.execute(Path(__file__).with_name("005-snmp-feed-energy.sql").read_text())
         conn.execute(Path(__file__).with_name("006-current-calibration.sql").read_text())
+        conn.execute(Path(__file__).with_name("007-canonical-current-energy.sql").read_text())
+        conn.execute(Path(__file__).with_name("008-historical-rollups.sql").read_text())
+        conn.execute(Path(__file__).with_name("009-history-router.sql").read_text())
+        conn.execute(Path(__file__).with_name("010-migration-ledger.sql").read_text())
+        conn.execute(Path(__file__).with_name("011-storage-guardian.sql").read_text())
+        conn.execute(Path(__file__).with_name("012-cold-archive.sql").read_text())
+        conn.execute(Path(__file__).with_name("013-timescale-lifecycle.sql").read_text())
+        conn.execute(Path(__file__).with_name("014-capacity-measurements.sql").read_text())
+        conn.execute(Path(__file__).with_name("015-acceptance-gates.sql").read_text())
+        conn.execute(Path(__file__).with_name("016-guardian-controls.sql").read_text())
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"SITE_MAPPER_TELEMETRY_STORE_READY host={HOST} port={PORT}", flush=True)
     server.serve_forever()

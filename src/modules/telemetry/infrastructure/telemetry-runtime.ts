@@ -13,7 +13,11 @@ import { normalizeTelemetry } from '@/modules/telemetry/domain/normalizer';
 import { TelemetryHub } from '@/modules/telemetry/application/telemetry-hub';
 import { TelemetryService } from '@/modules/telemetry/application/telemetry-service';
 import type { TelemetryHistoryWriterDiagnostics } from '@/modules/telemetry/application/telemetry-history-writer';
-import type { TelemetryBinding } from '@/modules/telemetry/domain/entities';
+import type {
+  TelemetryBinding,
+  TelemetrySample,
+  TelemetryTargetType,
+} from '@/modules/telemetry/domain/entities';
 import {
   BFDB_LIVE_MAX_AGE_MS,
   BFDB_OFFLINE_AFTER_MS,
@@ -247,17 +251,48 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
       );
     });
     alarmEvaluator.start();
+    const environmentBindings = configuredBindings(process.env.MQTT_SOURCE_DEVICE_MAP);
     const service = new TelemetryService(
       topologyRepository,
       hub,
       { topicPrefix, maxPayloadBytes },
       {
-        configuredBindings: configuredBindings(process.env.MQTT_SOURCE_DEVICE_MAP),
+        configuredBindings: environmentBindings,
         derivedEnergyMaxGapMs: positiveInt(process.env.BFDB_DERIVED_ENERGY_MAX_GAP_MS, 120_000),
       },
       bindingRepository,
       historyStore ?? undefined,
     );
+
+    if (historyStore?.queryLatestEntities) {
+      try {
+        const activeBindings = [
+          ...(await bindingRepository.listActiveByProtocol('MQTT')),
+          ...(await bindingRepository.listActiveByProtocol('SNMP')),
+          ...environmentBindings,
+        ];
+        const byType = new Map<TelemetryTargetType, Set<string>>();
+        for (const binding of activeBindings) {
+          const ids = byType.get(binding.targetType) ?? new Set<string>();
+          ids.add(binding.targetId);
+          byType.set(binding.targetType, ids);
+        }
+        for (const [targetType, ids] of byType) {
+          const targetIds = [...ids];
+          for (let offset = 0; offset < targetIds.length; offset += 64) {
+            const samples = await historyStore.queryLatestEntities(
+              targetIds.slice(offset, offset + 64),
+              targetType,
+            );
+            for (const sample of samples) hub.hydrate(sample);
+          }
+        }
+      } catch (error) {
+        logger.warn('telemetry.current_state.hydration_failed', {
+          reason: error instanceof Error ? error.message : 'unknown',
+        });
+      }
+    }
 
     const counts = new Map<string, { messages: number; lastRawAt: string }>();
     const rejectionReasons: Record<string, number> = {};
@@ -338,7 +373,9 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
 
         for (const item of directSamples) {
           const sourcePointId = item.sourcePointId!;
-          const point = findBfdbWirePointByBindingId(sourcePointId, freshPoints, wireProfile);
+          const point = item.modbusPointId
+            ? { modbusPointId: item.modbusPointId }
+            : findBfdbWirePointByBindingId(sourcePointId, freshPoints, wireProfile);
           if (!point) continue;
           const metrics: Record<string, { value: number }> = {};
           for (const normalized of ['voltageV', 'currentA', 'powerW', 'energyKwh'] as const) {
@@ -394,6 +431,95 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
       }
       return 'committed';
     };
+
+    let modbusHydrationTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const rehydrateModbusFromCurrent = async (): Promise<boolean> => {
+      const bridgeUrl = process.env.MODBUS_BRIDGE_URL?.trim();
+      const bridgeToken = process.env.MODBUS_BRIDGE_TOKEN?.trim();
+      if (!bridgeUrl || !bridgeToken) return true;
+
+      const readings: Array<{
+        sourceIdentity: string;
+        rawPointId: string;
+        receivedAt: string;
+        metrics: Record<string, { value: number }>;
+      }> = [];
+
+      const metricRecord = (sample: TelemetrySample) => {
+        const metrics: Record<string, { value: number }> = {};
+        for (const key of ['voltageV', 'currentA', 'powerW', 'energyKwh'] as const) {
+          const raw = sample.reported[key];
+          const value =
+            raw && typeof raw === 'object' && !Array.isArray(raw)
+              ? (raw as { value?: unknown }).value
+              : raw;
+          if (typeof value === 'number' && Number.isFinite(value)) metrics[key] = { value };
+        }
+        return metrics;
+      };
+
+      for (const sample of service.snapshot()) {
+        for (const reading of sample.breakerReadings ?? []) {
+          const rawPointId = reading.modbusPointId ?? reading.rawPointId;
+          if (!rawPointId) continue;
+          readings.push({
+            sourceIdentity: reading.sourceIdentity,
+            rawPointId,
+            receivedAt: reading.receivedAt,
+            metrics: Object.fromEntries(
+              Object.entries(reading.metrics)
+                .filter(([, metric]) => metric && Number.isFinite(metric.value))
+                .map(([key, metric]) => [key, { value: metric!.value }]),
+            ),
+          });
+        }
+        if (
+          sample.targetType === 'EQUIPMENT' &&
+          sample.modbusPointId &&
+          sample.sourcePointId
+        ) {
+          const metrics = metricRecord(sample);
+          if (Object.keys(metrics).length) {
+            readings.push({
+              sourceIdentity: sample.sourceIdentity,
+              rawPointId: sample.modbusPointId,
+              receivedAt: sample.receivedAt,
+              metrics,
+            });
+          }
+        }
+      }
+
+      for (const reading of readings) {
+        try {
+          const response = await fetch(bridgeUrl + '/internal/rehydrate-breaker', {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer ' + bridgeToken,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify(reading),
+            signal: AbortSignal.timeout(1500),
+          });
+          // 202 means state changed. 422 may mean the same/newer state was
+          // already present and is safe to treat as reconciled.
+          if (response.status !== 202 && response.status !== 422) return false;
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const scheduleModbusHydration = (attempt = 0) => {
+      void rehydrateModbusFromCurrent().then((ok) => {
+        if (ok || attempt >= 30) return;
+        modbusHydrationTimer = setTimeout(() => scheduleModbusHydration(attempt + 1), 2000);
+        modbusHydrationTimer.unref();
+      });
+    };
+    scheduleModbusHydration();
 
     if (
       enabled &&
@@ -533,6 +659,7 @@ export async function getTelemetryRuntime(): Promise<TelemetryRuntime> {
       service,
       stop: async () => {
         source?.stop();
+        clearTimeout(modbusHydrationTimer);
         unsubscribeAlarmEvaluator?.();
         alarmEvaluator.stop();
         await industrialOutbox?.close();

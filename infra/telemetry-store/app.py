@@ -7,6 +7,7 @@ from migration import (
     backfill_hourly,
     complete_run,
     compose_permanent_tiers,
+    freeze_verified_hourly,
     get_run,
     reconstruct_legacy_intervals,
     seed_current_state,
@@ -822,7 +823,7 @@ class Handler(BaseHTTPRequestHandler):
             "/samples", "/snmp-batch", "/industrial-batch", "/canonical-sample",
             "/rollups/materialize", "/rollups/lifecycle",
             "/migration/start", "/migration/seed", "/migration/backfill",
-            "/migration/mode", "/migration/complete"
+            "/migration/mode", "/migration/freeze", "/migration/complete"
         ):
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
@@ -906,6 +907,20 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     raise ValueError("invalid migration backfill phase")
                 self.send_json(HTTPStatus.OK, result)
+                return
+            if urlparse(self.path).path == "/migration/freeze":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration freeze")
+                run_id = text_value(body.get("migrationRunId"))
+                start = timestamp(body.get("from"))
+                end = timestamp(body.get("to"))
+                if not run_id or start is None or end is None:
+                    raise ValueError("invalid migration freeze range")
+                self.send_json(
+                    HTTPStatus.OK,
+                    freeze_verified_hourly(DSN, run_id, start, end),
+                )
                 return
             if urlparse(self.path).path == "/migration/mode":
                 body = record(payload)

@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py industrial.py canonical.py rollups.py .
+COPY app.py industrial.py canonical.py rollups.py history_router.py .
 COPY init/002-entity-telemetry.sql .
 COPY init/003-snmp-atomic-batches.sql .
 COPY init/004-industrial-observations.sql .

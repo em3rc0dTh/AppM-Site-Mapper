@@ -1,4 +1,5 @@
 from industrial import insert_industrial, query_industrial
+from canonical import CanonicalConflict, project_canonical_sample, query_current_samples, upsert_current_state
 import hmac
 import hashlib
 import math
@@ -181,6 +182,7 @@ def insert_entity_sample(sample):
           (target_id, target_type, source_identity, binding_id, received_at, sample)
           VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
           (target_id, target_type, source, binding, received, Jsonb(sample)))
+        upsert_current_state(conn, sample)
     return 1
 
 
@@ -334,6 +336,7 @@ def insert_snmp_batch(payload):
                 (target_id, target_type, source_identity, binding_id, received_at, sample)
               VALUES (%s, 'ACCESS_PORT', %s, %s, %s, %s)
             """, (target, source, binding, received, Jsonb(sample)))
+            upsert_current_state(conn, sample)
             update_existing_snmp_energy_state(
                 conn, target, source, received, normalized
             )
@@ -350,25 +353,8 @@ def insert_snmp_batch(payload):
 
 
 def query_latest_entity_samples(target_ids, target_type):
-    """Recover latest metric packets per target; no made-up readings."""
-    if not target_ids or len(target_ids) > 64:
-        raise ValueError("invalid target ids")
-    with psycopg.connect(DSN) as conn:
-        rows = conn.execute("""SELECT recent.sample
-        FROM (SELECT %s::text AS target_type) cfg
-        CROSS JOIN unnest(%s::text[]) AS requested(target_id)
-        CROSS JOIN LATERAL (
-          SELECT s.sample, s.received_at
-          FROM telemetry_entity_samples AS s
-          WHERE s.target_type = cfg.target_type
-            AND s.target_id = requested.target_id
-            AND s.received_at >= NOW() - INTERVAL '7 days'
-          ORDER BY s.received_at DESC
-          LIMIT 4
-        ) recent
-        ORDER BY recent.received_at ASC""",
-            (target_type, target_ids)).fetchall()
-    return [row[0] for row in rows]
+    """Read P2 durable Current State without scanning historical RAW."""
+    return query_current_samples(DSN, target_ids, target_type)
 
 
 def query_entity_history(target_id, target_type, window):
@@ -783,7 +769,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "history query failed"})
 
     def do_POST(self):
-        if urlparse(self.path).path not in ("/samples", "/snmp-batch", "/industrial-batch"):
+        if urlparse(self.path).path not in ("/samples", "/snmp-batch", "/industrial-batch", "/canonical-sample"):
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
         if not self.authorized():
@@ -801,6 +787,9 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             payload = json.loads(self.rfile.read(length))
+            if urlparse(self.path).path == "/canonical-sample":
+                self.send_json(HTTPStatus.ACCEPTED, project_canonical_sample(DSN, payload))
+                return
             if urlparse(self.path).path == "/industrial-batch":
                 self.send_json(HTTPStatus.ACCEPTED, {"accepted": insert_industrial(DSN, payload)})
                 return
@@ -816,7 +805,7 @@ class Handler(BaseHTTPRequestHandler):
             elif not isinstance(payload, dict) or "entitySample" not in payload:
                 raise ValueError("invalid sample envelope")
             self.send_json(HTTPStatus.ACCEPTED, {"accepted": inserted})
-        except (SnmpBatchConflict, SnmpBatchOutOfOrder) as error:
+        except (SnmpBatchConflict, SnmpBatchOutOfOrder, CanonicalConflict) as error:
             self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
         except ValueError as error:
             self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
@@ -834,6 +823,7 @@ if __name__ == "__main__":
         conn.execute(Path(__file__).with_name("004-industrial-observations.sql").read_text())
         conn.execute(Path(__file__).with_name("005-snmp-feed-energy.sql").read_text())
         conn.execute(Path(__file__).with_name("006-current-calibration.sql").read_text())
+        conn.execute(Path(__file__).with_name("007-canonical-current-energy.sql").read_text())
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"SITE_MAPPER_TELEMETRY_STORE_READY host={HOST} port={PORT}", flush=True)
     server.serve_forever()

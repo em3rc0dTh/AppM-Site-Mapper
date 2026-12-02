@@ -140,6 +140,12 @@ export class TelemetryHub {
     }
   }
 
+  /** Restore P2 durable Current State without emitting a fresh telemetry event. */
+  hydrate(sample: TelemetrySample): void {
+    const merged = mergeSample(this.latestByEntity.get(sample.entityId), sample);
+    this.latestByEntity.set(sample.entityId, structuredClone(merged));
+  }
+
   latest(entityId: string): TelemetrySample | null {
     const sample = this.latestByEntity.get(entityId);
     return sample ? structuredClone(sample) : null;

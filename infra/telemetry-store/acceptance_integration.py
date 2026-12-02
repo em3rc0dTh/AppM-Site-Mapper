@@ -204,6 +204,74 @@ class AcceptanceTests(unittest.TestCase):
                 authorization_ref="CI-UNAUTHORIZED",
             )
 
+    def test_complete_required_registry_can_pass_but_range_readiness_still_blocks_authorization(self):
+        self.start()
+        contract = acceptance.load_contract()
+        context = {
+            "archivePolicy": "NONE",
+            "authorityFailoverEnabled": False,
+            "meterResetEnabled": False,
+            "rehydrationEnabled": False,
+            "localArchiveStaging": False,
+            "sourceCaptureRequired": False,
+        }
+        for gate in contract["gates"]:
+            gate_id = gate["gateId"]
+            if acceptance.gate_required(gate_id, context):
+                acceptance.record_gate(
+                    DSN,
+                    self.run_id,
+                    gate_id,
+                    "PASS",
+                    {
+                        "test": "ci-registry-completeness",
+                        "gateId": gate_id,
+                        "objectiveEvidence": True,
+                    },
+                    "ci",
+                )
+            else:
+                acceptance.record_gate(
+                    DSN,
+                    self.run_id,
+                    gate_id,
+                    "NOT_APPLICABLE",
+                    {"rationale": "disabled by explicit CI applicability context"},
+                    "ci",
+                )
+
+        result = acceptance.finalize_run(DSN, self.run_id)
+        self.assertEqual(result["status"], "PASSED")
+        self.assertEqual(
+            result["certificationState"],
+            "ACTIVE_RETENTION_CERTIFIED",
+        )
+
+        with psycopg.connect(DSN) as db:
+            db.execute(
+                """UPDATE telemetry_retention_policy
+                   SET enabled=TRUE, archive_policy='NONE',
+                     retention_class='RAW_RETIRABLE'
+                   WHERE dataset='telemetry_samples'"""
+            )
+        try:
+            with self.assertRaises(acceptance.AcceptanceConflict):
+                acceptance.authorize_guardian(
+                    DSN,
+                    self.run_id,
+                    ["telemetry_samples"],
+                    authorized_by="ci",
+                    authorization_ref="CI-NO-READY-RANGE",
+                )
+        finally:
+            with psycopg.connect(DSN) as db:
+                db.execute(
+                    """UPDATE telemetry_retention_policy
+                       SET enabled=FALSE, archive_policy='NONE',
+                         retention_class='RAW_RETIRABLE'
+                       WHERE dataset='telemetry_samples'"""
+                )
+
     def test_archive_policy_context_drift_is_hard_failure(self):
         self.start()
         with psycopg.connect(DSN) as db:

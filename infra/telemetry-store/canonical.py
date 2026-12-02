@@ -5,6 +5,7 @@ from datetime import datetime
 
 import psycopg
 from psycopg.types.json import Jsonb
+from history_router import record_watermark
 
 
 POWER_FORMULA = "DC_V_X_I"
@@ -935,6 +936,7 @@ def project_canonical_sample(dsn, payload):
             ),
         )
         canonical = upsert_current_state(conn, canonical)
+        record_watermark(conn, received_at)
     return {"accepted": inserted + 1, "sample": canonical}
 
 

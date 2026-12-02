@@ -217,6 +217,30 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(p1_before, p1_after)
         self.assertEqual(p2_before, p2_after)
 
+    def test_checksum_tamper_is_detected_after_commit(self):
+        result = archive.export_archive(self.export_args())
+        self.archive_id = uuid.UUID(result["archiveId"])
+
+        backend = archive.FilesystemBackend.from_environment()
+        with psycopg.connect(DSN) as db:
+            manifest_locator = db.execute(
+                """SELECT manifest_locator
+                   FROM telemetry_archive_catalog
+                   WHERE archive_id=%s""",
+                (self.archive_id,),
+            ).fetchone()[0]
+        manifest = __import__("json").loads(
+            (backend.root / manifest_locator).read_bytes()
+        )
+        object_path = backend.root / manifest["objects"][0]["locator"]
+        with open(object_path, "ab") as handle:
+            handle.write(b"tamper")
+
+        with self.assertRaises(archive.ArchiveChecksumError):
+            archive.verify_archive(
+                types.SimpleNamespace(archive_id=str(self.archive_id))
+            )
+
     def test_required_archive_rejects_same_physical_device(self):
         # Both paths are intentionally inside the same temp filesystem.
         with self.assertRaises(archive.ArchiveBackendError):

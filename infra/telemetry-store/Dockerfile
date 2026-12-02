@@ -19,6 +19,7 @@ COPY init/010-migration-ledger.sql .
 COPY init/011-storage-guardian.sql .
 COPY init/012-cold-archive.sql .\nCOPY init/013-timescale-lifecycle.sql .\nCOPY init/014-capacity-measurements.sql .
 COPY init/015-acceptance-gates.sql .
+COPY init/016-guardian-controls.sql .
 
 EXPOSE 8080
 

@@ -436,6 +436,7 @@ def materialize_hourly(dsn, start, end, lifecycle="OPEN"):
                 energy["intervalPieces"] += int(piece["intervalPiece"])
                 energy["gapIntervals"] += int(piece["gapInterval"])
 
+        covered_buckets = set()
         for group in groups.values():
             for metric in ("voltage", "current", "power"):
                 group[metric] = finalize_metric(group[metric])
@@ -450,8 +451,17 @@ def materialize_hourly(dsn, start, end, lifecycle="OPEN"):
                 else "GOOD"
             )
             _upsert_rollup(conn, "HOURLY", group, lifecycle)
+            covered_buckets.add(group["bucketStart"])
 
-        _write_coverage(conn, "telemetry", "HOURLY", start, end, lifecycle)
+        for covered in sorted(covered_buckets):
+            _write_coverage(
+                conn,
+                "telemetry",
+                "HOURLY",
+                covered,
+                bucket_end(covered, "HOURLY"),
+                lifecycle,
+            )
 
     return {"rows": len(groups), "from": start.isoformat(), "to": end.isoformat()}
 
@@ -540,6 +550,7 @@ def materialize_coarse(dsn, resolution, start, end, lifecycle="OPEN"):
             )
 
         count = 0
+        covered_buckets = set()
         for (parent_start, identity, pkey), children in grouped.items():
             if not children:
                 continue
@@ -564,9 +575,18 @@ def materialize_coarse(dsn, resolution, start, end, lifecycle="OPEN"):
                 "observationCount": sum(child["observationCount"] for child in children),
             }
             _upsert_rollup(conn, resolution, group, lifecycle)
+            covered_buckets.add(parent_start)
             count += 1
 
-        _write_coverage(conn, "telemetry", resolution, start, end, lifecycle)
+        for covered in sorted(covered_buckets):
+            _write_coverage(
+                conn,
+                "telemetry",
+                resolution,
+                covered,
+                bucket_end(covered, resolution),
+                lifecycle,
+            )
 
     return {"rows": count, "from": start.isoformat(), "to": end.isoformat()}
 
@@ -739,5 +759,23 @@ def advance_lifecycle(dsn, resolution, start, end, target):
             """,
             (target, start, end, list(allowed_source)),
         )
-        _write_coverage(conn, "telemetry", resolution, start, end, target)
+        covered = conn.execute(
+            f"""
+            SELECT DISTINCT bucket_start, bucket_end
+            FROM {table}
+            WHERE bucket_start >= %s AND bucket_start < %s
+              AND lifecycle = %s
+            ORDER BY bucket_start
+            """,
+            (start, end, target),
+        ).fetchall()
+        for bucket_start_value, bucket_end_value in covered:
+            _write_coverage(
+                conn,
+                "telemetry",
+                resolution,
+                bucket_start_value,
+                bucket_end_value,
+                target,
+            )
     return {"resolution": resolution, "from": start.isoformat(), "to": end.isoformat(), "lifecycle": target}

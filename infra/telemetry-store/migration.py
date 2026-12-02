@@ -504,6 +504,328 @@ def seed_current_state(dsn, run_id):
     return {"seeded": seeded}
 
 
+def reconstruct_legacy_intervals(dsn, run_id, max_gap_seconds=120):
+    if not isinstance(max_gap_seconds, int) or not (1 <= max_gap_seconds <= 86400):
+        raise ValueError("invalid historical max gap")
+
+    with psycopg.connect(dsn) as conn:
+        run = get_run(conn, run_id)
+        if run["status"] != "RUNNING":
+            raise MigrationConflict("MIGRATION_NOT_RUNNING")
+        t0 = run["t0"]
+        identities = conn.execute(
+            """
+            SELECT DISTINCT breaker_id, source_identity
+            FROM telemetry_samples
+            WHERE breaker_id IS NOT NULL
+              AND source_identity IS NOT NULL
+              AND received_at < %s
+            ORDER BY source_identity, breaker_id
+            """,
+            (t0,),
+        ).fetchall()
+
+    inserted = 0
+    reset_required = 0
+    unresolved = 0
+
+    for identity, source in identities:
+        with psycopg.connect(dsn) as conn:
+            baseline_row = conn.execute(
+                """
+                SELECT evidence
+                FROM telemetry_reconciliation_log
+                WHERE migration_run_id = %s
+                  AND energy_identity_id = %s
+                  AND source_identity = %s
+                  AND classification = 'LEGACY_DERIVED_BASELINE'
+                  AND status = 'APPLIED'
+                """,
+                (run_id, identity, source),
+            ).fetchone()
+            baseline_at_t0 = None
+            if baseline_row and isinstance(baseline_row[0], dict):
+                raw_baseline = baseline_row[0].get("baselineAtT0Kwh")
+                if isinstance(raw_baseline, (int, float)) and math.isfinite(raw_baseline):
+                    baseline_at_t0 = float(raw_baseline)
+
+            rows = conn.execute(
+                """
+                SELECT observed_at, received_at, message_id,
+                  COALESCE(power_w, ABS(voltage_v * current_a)) AS effective_power_w,
+                  voltage_v, current_a, current_calibration_version,
+                  device_id, shelf_id, frame_id, panel_id, raw_point_id
+                FROM telemetry_samples
+                WHERE breaker_id = %s
+                  AND source_identity = %s
+                  AND received_at < %s
+                ORDER BY received_at, observed_at, raw_point_id
+                """,
+                (identity, source, run["t0"]),
+            ).fetchall()
+            if not rows:
+                continue
+
+            # First pass: reproduce historical accepted interval deltas.
+            transitions = []
+            previous = None
+            total_delta = 0.0
+            for row in rows:
+                observed_at, received_at, message_id, power_w = row[:4]
+                calibration = row[6]
+                power = (
+                    abs(float(power_w))
+                    if power_w is not None and math.isfinite(float(power_w))
+                    else None
+                )
+                disposition = "FIRST_ANCHOR"
+                delta = None
+                interval_start = None
+                interval_start_power = None
+
+                if previous is not None:
+                    previous_at, previous_power, previous_calibration = previous
+                    if received_at <= previous_at:
+                        disposition = "OUT_OF_ORDER"
+                    elif power is None:
+                        disposition = "INVALID_ANCHOR"
+                    elif previous_calibration != calibration:
+                        disposition = "CALIBRATION_BOUNDARY"
+                    else:
+                        dt = (received_at - previous_at).total_seconds()
+                        if dt > max_gap_seconds:
+                            disposition = "GAP_REANCHOR"
+                        elif previous_power is None:
+                            disposition = "INVALID_ANCHOR"
+                        elif dt > 0:
+                            interval_start = previous_at
+                            interval_start_power = previous_power
+                            delta = (
+                                (abs(previous_power) + abs(power))
+                                / 2.0
+                                * dt
+                                / 3_600_000.0
+                            )
+                            if not math.isfinite(delta) or delta < 0:
+                                raise ValueError("legacy interval reconstruction failed")
+                            total_delta += delta
+                            disposition = "VALID_ZERO" if delta == 0 else "INTEGRATED"
+
+                transitions.append(
+                    {
+                        "row": row,
+                        "power": power,
+                        "disposition": disposition,
+                        "delta": delta,
+                        "intervalStart": interval_start,
+                        "intervalStartPower": interval_start_power,
+                    }
+                )
+                if disposition != "OUT_OF_ORDER":
+                    previous = (received_at, power, calibration)
+
+            lifetime_valid = baseline_at_t0 is not None
+            lifetime_cursor = None
+            if lifetime_valid:
+                lifetime_cursor = baseline_at_t0 - total_delta
+                tolerance = max(1e-9, abs(baseline_at_t0) * 1e-9)
+                if lifetime_cursor < -tolerance:
+                    lifetime_valid = False
+                    lifetime_cursor = None
+                    reset_required += 1
+                elif lifetime_cursor < 0:
+                    lifetime_cursor = 0.0
+            else:
+                unresolved += 1
+
+            event_rows = []
+            for transition in transitions:
+                row = transition["row"]
+                (
+                    observed_at,
+                    received_at,
+                    message_id,
+                    _,
+                    voltage_v,
+                    current_a,
+                    calibration,
+                    device_id,
+                    shelf_id,
+                    frame_id,
+                    panel_id,
+                    raw_point_id,
+                ) = row
+                delta = transition["delta"]
+                before = lifetime_cursor if lifetime_valid else None
+                if lifetime_valid and delta is not None:
+                    lifetime_cursor += delta
+                after = lifetime_cursor if lifetime_valid else None
+                event_material = "|".join(
+                    [
+                        "legacy",
+                        source,
+                        identity,
+                        received_at.isoformat(),
+                        str(message_id or ""),
+                        str(raw_point_id or ""),
+                        str(calibration or ""),
+                    ]
+                )
+                event_key = hashlib.sha256(event_material.encode()).hexdigest()
+                payload_hash = hashlib.sha256(
+                    json.dumps(
+                        {
+                            "sourceIdentity": source,
+                            "energyIdentityId": identity,
+                            "receivedAt": received_at.isoformat(),
+                            "observedAt": observed_at.isoformat(),
+                            "powerW": transition["power"],
+                            "calibrationVersion": calibration,
+                            "authorityVersion": "LEGACY_BFDB_VI_120S_V1",
+                        },
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode()
+                ).hexdigest()
+                event_rows.append(
+                    (
+                        identity,
+                        event_key,
+                        payload_hash,
+                        source,
+                        received_at,
+                        observed_at,
+                        received_at,
+                        transition["power"],
+                        delta,
+                        transition["disposition"],
+                        calibration,
+                        transition["intervalStart"],
+                        transition["intervalStartPower"],
+                        before,
+                        after,
+                        "LEGACY-EPOCH-0001" if lifetime_valid else "LEGACY-EPOCH-UNKNOWN",
+                        "LEGACY_BFDB_VI_120S_V1",
+                        Jsonb(
+                            {
+                                "deviceId": device_id,
+                                "shelfId": shelf_id,
+                                "frameId": frame_id,
+                                "panelId": panel_id,
+                                "rawPointId": raw_point_id,
+                                "targetType": "EQUIPMENT",
+                                "migrationRunId": str(run_id),
+                            }
+                        ),
+                    )
+                )
+
+            with conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT INTO telemetry_energy_events (
+                      energy_identity_id, event_key, payload_hash, source_identity,
+                      integration_at, observed_at, received_at, power_w,
+                      energy_delta_kwh, disposition, calibration_version,
+                      interval_start_at, interval_start_power_w,
+                      lifetime_before_kwh, lifetime_after_kwh,
+                      epoch_id, authority_version, provenance
+                    ) VALUES (
+                      %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+                    )
+                    ON CONFLICT (energy_identity_id, event_key) DO NOTHING
+                    """,
+                    event_rows,
+                )
+            inserted += len(event_rows)
+
+            if baseline_at_t0 is not None and not lifetime_valid:
+                post_t0_delta = float(
+                    conn.execute(
+                        """
+                        SELECT COALESCE(SUM(energy_delta_kwh), 0)
+                        FROM telemetry_energy_events
+                        WHERE energy_identity_id = %s
+                          AND integration_at >= %s
+                          AND energy_delta_kwh IS NOT NULL
+                        """,
+                        (identity, run["t0"]),
+                    ).fetchone()[0]
+                    or 0.0
+                )
+                conn.execute(
+                    """
+                    UPDATE telemetry_energy_state
+                    SET baseline_status = 'RECONCILIATION_REQUIRED',
+                      energy_lifetime_kwh = NULL,
+                      pending_energy_kwh = %s,
+                      quality = 'RECONCILIATION_REQUIRED',
+                      updated_at = NOW()
+                    WHERE energy_identity_id = %s
+                    """,
+                    (post_t0_delta, identity),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO telemetry_reconciliation_log (
+                      reconciliation_id, migration_run_id, energy_identity_id,
+                      source_identity, range_end, classification, status,
+                      evidence, reason, actor
+                    ) VALUES (
+                      %s,%s,%s,%s,%s,'LEGACY_RESET_OR_INCONSISTENCY','OPEN',
+                      %s,%s,%s
+                    )
+                    ON CONFLICT (
+                      migration_run_id, energy_identity_id, source_identity, classification
+                    ) DO UPDATE SET
+                      status = EXCLUDED.status,
+                      evidence = EXCLUDED.evidence,
+                      reason = EXCLUDED.reason,
+                      actor = EXCLUDED.actor
+                    """,
+                    (
+                        uuid.uuid4(),
+                        run_id,
+                        identity,
+                        source,
+                        run["t0"],
+                        Jsonb(
+                            {
+                                "baselineAtT0Kwh": baseline_at_t0,
+                                "reconstructedRetainedDeltaKwh": total_delta,
+                                "impliedLifetimeBeforeRetainedHistoryKwh": (
+                                    baseline_at_t0 - total_delta
+                                ),
+                            }
+                        ),
+                        "Retained accepted interval energy exceeds the legacy lifetime baseline; reset/continuity repair is required.",
+                        run["operatorIdentity"],
+                    ),
+                )
+
+    with psycopg.connect(dsn) as conn:
+        run = get_run(conn, run_id, lock=True)
+        counters = dict(run["counters"])
+        counters["legacyEnergyEventsBackfilled"] = inserted
+        counters["legacyEnergyResetRequired"] = reset_required
+        counters["legacyEnergyUnresolved"] = unresolved
+        conn.execute(
+            """
+            UPDATE telemetry_migration_runs
+            SET counters = %s, updated_at = NOW()
+            WHERE migration_run_id = %s
+            """,
+            (Jsonb(counters), run_id),
+        )
+
+    return {
+        "eventsBackfilled": inserted,
+        "resetRequired": reset_required,
+        "unresolved": unresolved,
+        "historicalMaxGapSeconds": max_gap_seconds,
+    }
+
+
 def _range_energy_reconciled(conn, start, end):
     unresolved = int(
         conn.execute(
@@ -523,21 +845,35 @@ def _range_energy_reconciled(conn, start, end):
             (start, end),
         ).fetchone()[0]
     )
-    # Legacy raw without P1 interval ledger cannot yet certify period Energy.
+    # Every distinct historical breaker observation must have a transition
+    # ledger event before the range can be considered period-Energy complete.
     missing_interval_evidence = int(
         conn.execute(
             """
-            SELECT count(DISTINCT s.breaker_id)
-            FROM telemetry_samples s
-            WHERE s.received_at >= %s AND s.received_at < %s
-              AND s.breaker_id IS NOT NULL
-              AND NOT EXISTS (
-                SELECT 1
-                FROM telemetry_energy_events e
-                WHERE e.energy_identity_id = s.breaker_id
-                  AND e.source_identity = s.source_identity
-                  AND e.integration_at >= %s AND e.integration_at < %s
-              )
+            WITH raw AS (
+              SELECT breaker_id, source_identity,
+                count(DISTINCT (
+                  received_at,
+                  COALESCE(message_id, ''),
+                  COALESCE(raw_point_id, '')
+                )) AS raw_events
+              FROM telemetry_samples
+              WHERE received_at >= %s AND received_at < %s
+                AND breaker_id IS NOT NULL
+              GROUP BY breaker_id, source_identity
+            ), ledger AS (
+              SELECT energy_identity_id, source_identity,
+                count(*) AS ledger_events
+              FROM telemetry_energy_events
+              WHERE integration_at >= %s AND integration_at < %s
+              GROUP BY energy_identity_id, source_identity
+            )
+            SELECT count(*)
+            FROM raw
+            LEFT JOIN ledger
+              ON ledger.energy_identity_id = raw.breaker_id
+             AND ledger.source_identity = raw.source_identity
+            WHERE COALESCE(ledger.ledger_events, 0) < raw.raw_events
             """,
             (start, end, start, end),
         ).fetchone()[0]

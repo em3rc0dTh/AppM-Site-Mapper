@@ -82,10 +82,7 @@ export class ModbusLatestState {
     if (circuit === null) return false;
     if (!sample.metrics || typeof sample.metrics !== 'object') return false;
     const timestamp = Date.parse(sample.receivedAt);
-    if (
-      !Number.isFinite(timestamp) ||
-      (!allowHistorical && Math.abs(now - timestamp) > 60000)
-    )
+    if (!Number.isFinite(timestamp) || (!allowHistorical && Math.abs(now - timestamp) > 60000))
       return false;
 
     // Validate the complete incoming sample before changing any Input Register.

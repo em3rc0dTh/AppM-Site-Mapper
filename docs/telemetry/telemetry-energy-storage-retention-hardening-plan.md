@@ -1,6 +1,6 @@
 # Site Mapper — Telemetry Energy & Storage Retention Hardening
 
-**Status:** PLAN / no implementation  
+**Status:** PLAN CLOSED — READY FOR USER APPROVAL / no implementation  
 **Planning branch:** `plan/telemetry-energy-storage-retention-hardening`  
 **Target repository:** `em3rc0dTh/AppM-Site-Mapper`  
 **Scope type:** hardening/fix, not a new product generation  
@@ -6693,6 +6693,98 @@ One intentionally unresolved deployment gate remains and MUST NOT be guessed:
 - **P10/E-16/K-***: FIELD measurements for production cadence/jitter, bytes/day, WAL/reserves and final **Guardian** LOW/HIGH/EMERGENCY thresholds. This does **not** block asking the client for the already-approved 4 vCPU / 16 GB / 200 GB expandable VM baseline.
 
 This is an explicit activation gate rather than an internal architectural contradiction. After the corrections above, no known P0-P11 rule authorizes silent Energy reset, double integration, lost acknowledged MQTT projection, CANONICAL RAW retirement without replacement, or unreviewed Modbus wire drift.
+
+## 15B. Closure Review — 2026-12-02
+
+**Verdict:** **PASS — READY FOR USER APPROVAL**
+
+The closure review checked whether P0-P11 still contains any unresolved **design decision** that would force an implementer to invent semantics during BUILD.
+
+### Closure criteria
+
+| Criterion | Result | Closure evidence |
+| --- | --- | --- |
+| P0 electrical semantics | PASS | V/I authority, derived P, interval Energy, lifetime/window semantics and hierarchy rules are frozen |
+| P1 lifetime ownership/state machine | PASS | continuity identity, baseline state, cadence/gap profile, duplicate/out-of-order/gap/calibration/source/restart rules are explicit |
+| P2 Current State | PASS | durable per-metric state, restart hydration, freshness and P1 Energy dependency are explicit |
+| P3 permanent history | PASS | HOURLY/DAILY/MONTHLY composition, Energy deltas, provenance, topology and freeze semantics are explicit |
+| P4 historical queries | PASS | requested range, source tier, effective resolution, Energy semantics, coverage and errors are explicit |
+| P5 migration/backfill | PASS | T0, baseline-pending bridge, identity resolution, idempotent backfill, reconciliation and cutover states are explicit |
+| P6 Storage Guardian | PASS | eligibility, pressure states, fail-closed rules, chunk retirement, emergency behavior and audit are explicit |
+| P7 COLD archive | PASS | canonical/source-capture archive classes, Parquet/ZSTD, COMMITTED gate, checksum/readback and restore isolation are explicit |
+| P8 Timescale lifecycle | PASS | lifecycle states, refresh exclusion, freeze barrier, revision and version pinning rules are explicit |
+| P9 Modbus/Metasys | PASS | approved `Modbus_TCP_v1.3.xlsx` is the external authority; FC04/FLOAT32/addresses/units/Unit IDs are frozen |
+| P10 capacity model | PASS FOR DESIGN | client baseline is 4 vCPU / 16 GB / 200 GB expandable with 500 GB / 1 TB tiers; FIELD-derived Guardian thresholds intentionally remain runtime certification data |
+| P11 acceptance gates | PASS | blocker classes, evidence bundle, failure injection, Golden Path and ACTIVE authorization are explicit |
+
+### Repository drift review
+
+At closure time the planning branch is 19 commits ahead and 7 commits behind current `main`.
+
+The seven newer `main` commits modify only CAL-01 UI documentation/components/messages/tests:
+
+- visible zero-adjustment state;
+- breaker-detail calibration presentation;
+- related translations/tests.
+
+They do not change the canonical calibration authority, persistence semantics, telemetry-store schema, Modbus wire contract, storage lifecycle or P0-P11 architecture.
+
+The current CAL-01 UI contract remains compatible with this plan:
+
+- effective current remains operational current;
+- raw/original current remains auditable;
+- factor/version remains an internal audit mechanism;
+- a 0.00% adjustment does not synthesize a calibration version;
+- P1 still treats an actual calibration-version boundary as an Energy continuity boundary.
+
+Therefore the branch divergence is a **merge hygiene condition**, not a design blocker. Before merge, GitHub must show the plan changes merge cleanly against the then-current `main`; no implementation work is authorized merely by synchronizing the branch.
+
+### Documentation consistency closure
+
+The approved customer workbook directly confirms:
+
+- Modbus TCP;
+- port 502;
+- Read Only;
+- FC04;
+- 0-based / 4xxxx references;
+- IEEE-754 FLOAT32;
+- two registers per point;
+- ABCD/high-word-first;
+- QDF-2/4/5 Unit IDs 1/2/3;
+- V/A/kW/kWh;
+- extension status points at 1072/1075/1078 as FLOAT32/no-units.
+
+The stale delivery-runbook wording that previously described FC03/FC04 and W/kW as an unresolved gate is corrected on this planning branch.
+
+The approved client appliance baseline is also consistent with P10:
+
+`4 vCPU / 16 GB RAM / 200 GB SSD expandable -> 500 GB -> 1 TB`.
+
+### Intentionally deferred values are not open architecture
+
+The following remain unknown until BUILD/FIELD/UAT and therefore do **not** block plan closure:
+
+- exact production cadence/jitter distribution;
+- certified `max_integration_gap_seconds`;
+- measured RAW/Mongo/rollup bytes/day;
+- WAL/temp/maintenance reserves;
+- final Guardian LOW/HIGH/EMERGENCY thresholds;
+- contractual guaranteed RAW days after FIELD measurement;
+- measured compression/archive ratios;
+- P11 PASS/FAIL evidence from the implemented system.
+
+The design already defines how each value is measured, validated and what behavior is permitted before it exists. Until those measurements/certifications pass, Guardian remains OBSERVE/DRY_RUN.
+
+### Closure result
+
+No known unresolved internal architecture decision remains in P0-P11.
+
+The plan is therefore:
+
+`READY FOR USER APPROVAL -> merge PLAN docs -> create implementation branch -> BUILD/TEST/UAT`
+
+This closure review does **not** itself approve the plan, merge it to `main`, enable retention, or authorize any code/schema/Timescale/Modbus change.
 
 ## 16. Delivery sequence
 

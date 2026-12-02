@@ -131,6 +131,7 @@ check_config() {
   app_env="$(env_value APP_ENV 2>/dev/null || true)"
   persistence="$(env_value APP_PERSISTENCE 2>/dev/null || true)"
   telemetry="$(env_value TELEMETRY_ENABLED 2>/dev/null || true)"
+  energy_gap_ms="$(env_value BFDB_DERIVED_ENERGY_MAX_GAP_MS 2>/dev/null || true)"
   broker="$(env_value MQTT_BROKER_URL 2>/dev/null || true)"
   topic_prefix="$(env_value MQTT_TOPIC_PREFIX 2>/dev/null || true)"
   topic_filter="$(env_value MQTT_TOPIC_FILTER 2>/dev/null || true)"
@@ -143,6 +144,11 @@ check_config() {
   [ "$app_env" = "production" ] && pass "APP_ENV=production" || fail "APP_ENV must be production for FIELD"
   [ "$persistence" = "mongodb" ] && pass "APP_PERSISTENCE=mongodb" || fail "APP_PERSISTENCE must be mongodb for FIELD"
   [ "$telemetry" = "true" ] && pass "telemetry enabled" || warn "TELEMETRY_ENABLED is not true"
+
+  case "$energy_gap_ms" in
+    ''|*[!0-9]*|0) fail "BFDB_DERIVED_ENERGY_MAX_GAP_MS must be an explicit positive integer for FIELD" ;;
+    *) pass "BFDB Energy integration gap profile configured: ${energy_gap_ms} ms" ;;
+  esac
 
   [ -n "$broker" ] && pass "MQTT broker configured" || fail "MQTT_BROKER_URL missing"
   [ "$topic_prefix" = "data/dev/" ] && pass "MQTT topic prefix=data/dev/" || warn "MQTT_TOPIC_PREFIX differs from data/dev/"

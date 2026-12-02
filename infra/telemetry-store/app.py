@@ -2,6 +2,18 @@ from industrial import insert_industrial, query_industrial
 from canonical import CanonicalConflict, project_canonical_sample, query_current_samples, upsert_current_state
 from history_router import HistoryQueryError, parse_range, query_history as query_canonical_history, record_watermark
 from rollups import advance_lifecycle, materialize_coarse, materialize_hourly
+from migration import (
+    MigrationConflict,
+    backfill_hourly,
+    complete_run,
+    compose_permanent_tiers,
+    get_run,
+    reconstruct_legacy_intervals,
+    seed_current_state,
+    seed_energy_baselines,
+    start_run,
+    transition_mode,
+)
 import hmac
 import hashlib
 import math
@@ -808,7 +820,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if urlparse(self.path).path not in (
             "/samples", "/snmp-batch", "/industrial-batch", "/canonical-sample",
-            "/rollups/materialize", "/rollups/lifecycle"
+            "/rollups/materialize", "/rollups/lifecycle",
+            "/migration/start", "/migration/seed", "/migration/backfill",
+            "/migration/mode", "/migration/complete"
         ):
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
@@ -827,6 +841,91 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             payload = json.loads(self.rfile.read(length))
+            if urlparse(self.path).path == "/migration/start":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration start")
+                release_id = text_value(body.get("releaseId"))
+                operator = text_value(body.get("operatorIdentity"))
+                t0 = timestamp(body.get("t0")) if body.get("t0") is not None else None
+                if not release_id:
+                    raise ValueError("releaseId required")
+                self.send_json(
+                    HTTPStatus.CREATED,
+                    start_run(
+                        DSN,
+                        release_id,
+                        operator_identity=operator,
+                        t0=t0,
+                        source_capture_inventory=record(body.get("sourceCaptureInventory")),
+                    ),
+                )
+                return
+            if urlparse(self.path).path == "/migration/seed":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration seed")
+                run_id = text_value(body.get("migrationRunId"))
+                action = text_value(body.get("action"))
+                if not run_id:
+                    raise ValueError("migrationRunId required")
+                if action == "energy-baseline":
+                    result = seed_energy_baselines(DSN, run_id)
+                elif action == "legacy-intervals":
+                    result = reconstruct_legacy_intervals(
+                        DSN,
+                        run_id,
+                        int(body.get("historicalMaxGapSeconds", 120)),
+                    )
+                elif action == "current":
+                    result = seed_current_state(DSN, run_id)
+                else:
+                    raise ValueError("invalid migration seed action")
+                self.send_json(HTTPStatus.OK, result)
+                return
+            if urlparse(self.path).path == "/migration/backfill":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration backfill")
+                run_id = text_value(body.get("migrationRunId"))
+                phase = text_value(body.get("phase"))
+                start = timestamp(body.get("from"))
+                end = timestamp(body.get("to"))
+                if not run_id or start is None or end is None:
+                    raise ValueError("invalid migration backfill range")
+                if phase == "hourly":
+                    result = backfill_hourly(
+                        DSN,
+                        run_id,
+                        start,
+                        end,
+                        int(body.get("chunkHours", 24)),
+                    )
+                elif phase == "coarse":
+                    result = compose_permanent_tiers(DSN, run_id, start, end)
+                else:
+                    raise ValueError("invalid migration backfill phase")
+                self.send_json(HTTPStatus.OK, result)
+                return
+            if urlparse(self.path).path == "/migration/mode":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration mode")
+                run_id = text_value(body.get("migrationRunId"))
+                target = text_value(body.get("targetMode"))
+                if not run_id or not target:
+                    raise ValueError("migration mode fields required")
+                self.send_json(HTTPStatus.OK, transition_mode(DSN, run_id, target))
+                return
+            if urlparse(self.path).path == "/migration/complete":
+                body = record(payload)
+                if body is None:
+                    raise ValueError("invalid migration completion")
+                run_id = text_value(body.get("migrationRunId"))
+                if not run_id:
+                    raise ValueError("migrationRunId required")
+                self.send_json(HTTPStatus.OK, complete_run(DSN, run_id))
+                return
             if urlparse(self.path).path == "/rollups/materialize":
                 body = record(payload)
                 if body is None:
@@ -885,7 +984,7 @@ class Handler(BaseHTTPRequestHandler):
             elif not isinstance(payload, dict) or "entitySample" not in payload:
                 raise ValueError("invalid sample envelope")
             self.send_json(HTTPStatus.ACCEPTED, {"accepted": inserted})
-        except (SnmpBatchConflict, SnmpBatchOutOfOrder, CanonicalConflict) as error:
+        except (SnmpBatchConflict, SnmpBatchOutOfOrder, CanonicalConflict, MigrationConflict) as error:
             self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
         except ValueError as error:
             self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
@@ -906,6 +1005,7 @@ if __name__ == "__main__":
         conn.execute(Path(__file__).with_name("007-canonical-current-energy.sql").read_text())
         conn.execute(Path(__file__).with_name("008-historical-rollups.sql").read_text())
         conn.execute(Path(__file__).with_name("009-history-router.sql").read_text())
+        conn.execute(Path(__file__).with_name("010-migration-ledger.sql").read_text())
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"SITE_MAPPER_TELEMETRY_STORE_READY host={HOST} port={PORT}", flush=True)
     server.serve_forever()

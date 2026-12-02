@@ -230,7 +230,7 @@ def _remove_untrusted_energy(sample, conn):
     return clone
 
 
-def _legacy_delta_between(conn, identity, source, start, end, max_gap_seconds=120):
+def _legacy_delta_between(conn, identity, source, start, end, max_gap_seconds):
     if start is None or end <= start:
         return 0.0
     row = conn.execute(
@@ -532,7 +532,7 @@ def seed_current_state(dsn, run_id):
     return {"seeded": seeded}
 
 
-def reconstruct_legacy_intervals(dsn, run_id, max_gap_seconds=120):
+def reconstruct_legacy_intervals(dsn, run_id, max_gap_seconds):
     if not isinstance(max_gap_seconds, int) or not (1 <= max_gap_seconds <= 86400):
         raise ValueError("invalid historical max gap")
 

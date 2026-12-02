@@ -1,5 +1,6 @@
 from industrial import insert_industrial, query_industrial
 from canonical import CanonicalConflict, project_canonical_sample, query_current_samples, upsert_current_state
+from history_router import HistoryQueryError, parse_range, query_history as query_canonical_history, record_watermark
 import hmac
 import hashlib
 import math
@@ -183,6 +184,7 @@ def insert_entity_sample(sample):
           VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
           (target_id, target_type, source, binding, received, Jsonb(sample)))
         upsert_current_state(conn, sample)
+        record_watermark(conn, received)
     return 1
 
 
@@ -337,6 +339,7 @@ def insert_snmp_batch(payload):
               VALUES (%s, 'ACCESS_PORT', %s, %s, %s, %s)
             """, (target, source, binding, received, Jsonb(sample)))
             upsert_current_state(conn, sample)
+            record_watermark(conn, received)
             update_existing_snmp_energy_state(
                 conn, target, source, received, normalized
             )
@@ -664,8 +667,39 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"status": "unavailable"})
             return
 
-        if parsed.path in ("/history", "/entity-history", "/entity-latest", "/snmp-feed-series", "/snmp-feed-energy-total", "/industrial-history") and not self.authorized():
+        if parsed.path in ("/history", "/entity-history", "/entity-latest", "/snmp-feed-series", "/snmp-feed-energy-total", "/industrial-history", "/canonical-history") and not self.authorized():
             self.send_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+            return
+
+        if parsed.path == "/canonical-history":
+            query = parse_qs(parsed.query)
+            identity = text_value(query.get("energyIdentityId", [None])[0])
+            requested = text_value(query.get("resolution", ["AUTO"])[0]) or "AUTO"
+            try:
+                point_budget = int(query.get("pointBudget", ["1000"])[0])
+                start, end = parse_range(query)
+                if not identity:
+                    raise ValueError("energyIdentityId is required")
+                self.send_json(
+                    HTTPStatus.OK,
+                    query_canonical_history(
+                        DSN, identity, start, end, requested, point_budget
+                    ),
+                )
+            except HistoryQueryError as error:
+                status = (
+                    HTTPStatus.NOT_FOUND
+                    if error.code == "NO_DATA"
+                    else HTTPStatus.CONFLICT
+                )
+                self.send_json(status, {"error": error.code})
+            except (TypeError, ValueError):
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid canonical history query"})
+            except Exception:
+                self.send_json(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "HISTORY_STORE_UNAVAILABLE"},
+                )
             return
 
         if parsed.path == "/industrial-history":

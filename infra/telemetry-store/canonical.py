@@ -242,15 +242,25 @@ def _legacy_evidence_exists(conn, energy_identity_id, source_identity):
     row = conn.execute(
         """
         SELECT 1
-        FROM telemetry_entity_samples
-        WHERE source_identity = %s
+        FROM telemetry_entity_samples AS s
+        WHERE s.source_identity = %s
           AND (
-            target_id = %s
-            OR sample ? 'breakerReadings'
+            s.target_id = %s
+            OR EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements(
+                CASE
+                  WHEN jsonb_typeof(s.sample->'breakerReadings') = 'array'
+                  THEN s.sample->'breakerReadings'
+                  ELSE '[]'::jsonb
+                END
+              ) AS reading
+              WHERE reading->>'breakerId' = %s
+            )
           )
         LIMIT 1
         """,
-        (source_identity, energy_identity_id),
+        (source_identity, energy_identity_id, energy_identity_id),
     ).fetchone()
     return row is not None
 
@@ -827,20 +837,21 @@ def _insert_breaker_rows(conn, sample):
         rows.append(row)
     if not rows:
         return 0
-    conn.executemany(
-        """
-        INSERT INTO telemetry_samples (
-          observed_at, received_at, source_identity, device_id, shelf_id,
-          frame_id, panel_id, breaker_id, raw_point_id, message_id, state,
-          voltage_v, current_a, raw_current_a, current_calibration_factor,
-          current_calibration_version, power_w, energy_kwh
-        ) VALUES (
-          %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+    with conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO telemetry_samples (
+              observed_at, received_at, source_identity, device_id, shelf_id,
+              frame_id, panel_id, breaker_id, raw_point_id, message_id, state,
+              voltage_v, current_a, raw_current_a, current_calibration_factor,
+              current_calibration_version, power_w, energy_kwh
+            ) VALUES (
+              %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+            )
+            ON CONFLICT DO NOTHING
+            """,
+            rows,
         )
-        ON CONFLICT DO NOTHING
-        """,
-        rows,
-    )
     return len(rows)
 
 

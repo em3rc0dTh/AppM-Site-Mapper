@@ -379,6 +379,23 @@ def postgres_batches(dsn, dataset, start, end, batch_size):
         conn.close()
 
 
+def mongo_source_count(uri, database, start, end):
+    client = MongoClient(uri, serverSelectionTimeoutMS=5000)
+    try:
+        return int(
+            client[database]["industrial_events"].count_documents(
+                {
+                    "receivedAt": {
+                        "$gte": iso_z(start),
+                        "$lt": iso_z(end),
+                    }
+                }
+            )
+        )
+    finally:
+        client.close()
+
+
 def mongo_batches(uri, database, start, end, batch_size):
     client = MongoClient(uri, serverSelectionTimeoutMS=5000)
     collection = client[database]["industrial_events"]
@@ -463,7 +480,7 @@ def write_parquet_objects(
         last_group = parquet.metadata.num_row_groups - 1
         last_table = parquet.read_row_group(last_group, columns=["semantic_json"])
         first_value = first_table.column("semantic_json")[0].as_py()
-        last_value = last_table.column("semantic_json")[-1].as_py()
+        last_value = last_table.column("semantic_json")[last_table.num_rows - 1].as_py()
         if sha256_bytes(str(first_value).encode()) != first_probe:
             raise ArchiveReadbackError("first-row semantic probe mismatch")
         if sha256_bytes(str(last_value).encode()) != last_probe:
@@ -652,9 +669,12 @@ def export_archive(args):
                 args.batch_size,
             )
         else:
+            mongo_uri = os.environ["MONGODB_URI"]
+            mongo_db = os.environ["MONGODB_DB_NAME"]
+            source_count_before = mongo_source_count(mongo_uri, mongo_db, start, end)
             batches = mongo_batches(
-                os.environ["MONGODB_URI"],
-                os.environ["MONGODB_DB_NAME"],
+                mongo_uri,
+                mongo_db,
                 start,
                 end,
                 args.batch_size,
@@ -671,8 +691,8 @@ def export_archive(args):
             set_state(conn, archive_id, "STAGED")
             set_state(conn, archive_id, "VERIFYING")
 
-            source_count = (
-                int(
+            if source_class == "CANONICAL_RAW":
+                source_count = int(
                     conn.execute(
                         f"""
                         SELECT count(*)
@@ -685,9 +705,15 @@ def export_archive(args):
                         (start, end),
                     ).fetchone()[0]
                 )
-                if source_class == "CANONICAL_RAW"
-                else row_count
-            )
+            else:
+                source_count_after = mongo_source_count(
+                    mongo_uri, mongo_db, start, end
+                )
+                if source_count_before != source_count_after:
+                    raise ArchiveRowCountError(
+                        "SOURCE CAPTURE changed during export; retry before TTL mutation"
+                    )
+                source_count = source_count_after
             if source_count != row_count:
                 raise ArchiveRowCountError(
                     f"source row count {source_count} != archive row count {row_count}"
@@ -894,6 +920,127 @@ def forensic_export(args):
     }
 
 
+def isolated_rehydrate(args):
+    backend = FilesystemBackend.from_environment()
+    archive_id = uuid.UUID(args.archive_id)
+    dsn = os.environ["TIMESCALE_DSN"]
+    target_root = Path(args.output_root).resolve()
+    namespace = target_root / f"archive-{archive_id}"
+
+    with psycopg.connect(dsn) as conn:
+        row = conn.execute(
+            """
+            SELECT manifest_locator, state
+            FROM telemetry_archive_catalog
+            WHERE archive_id=%s
+            """,
+            (archive_id,),
+        ).fetchone()
+        if not row or row[1] != "COMMITTED":
+            raise ArchiveError("archive is not COMMITTED")
+        manifest_bytes_value = (backend.root / row[0]).read_bytes()
+        manifest = json.loads(manifest_bytes_value)
+        restore_id = uuid.uuid4()
+        conn.execute(
+            """
+            INSERT INTO telemetry_archive_restore_runs (
+              restore_run_id, archive_id, mode, target_namespace,
+              status, requested_by, started_at
+            ) VALUES (
+              %s,%s,'ISOLATED_REHYDRATION',%s,'RUNNING',%s,NOW()
+            )
+            """,
+            (
+                restore_id,
+                archive_id,
+                str(namespace),
+                args.requested_by,
+            ),
+        )
+
+    if namespace.exists():
+        raise ArchiveBackendError("isolated rehydration namespace already exists")
+    namespace.mkdir(parents=True, exist_ok=False)
+    try:
+        copied_rows = 0
+        for obj in manifest["objects"]:
+            source = backend.root / obj["locator"]
+            if sha256_file(source) != obj["sha256"]:
+                raise ArchiveChecksumError(
+                    f"object checksum mismatch before rehydration: {obj['locator']}"
+                )
+            destination = namespace / Path(obj["locator"]).name
+            shutil.copyfile(source, destination)
+            if sha256_file(destination) != obj["sha256"]:
+                raise ArchiveChecksumError(
+                    f"rehydrated object checksum mismatch: {destination.name}"
+                )
+            parquet = pq.ParquetFile(destination)
+            copied_rows += parquet.metadata.num_rows
+
+        if copied_rows != int(manifest["rowCount"]):
+            raise ArchiveRowCountError("rehydrated row count mismatch")
+
+        receipt = {
+            "restoreRunId": str(restore_id),
+            "archiveId": str(archive_id),
+            "mode": "ISOLATED_REHYDRATION",
+            "namespace": str(namespace),
+            "rows": copied_rows,
+            "activeRawModified": False,
+            "p1Modified": False,
+            "p2Modified": False,
+            "livePublished": False,
+            "verifiedAt": utcnow().isoformat(),
+        }
+        (namespace / "rehydration-receipt.json").write_text(
+            canonical_json(receipt),
+            encoding="utf-8",
+        )
+        with psycopg.connect(dsn) as conn:
+            conn.execute(
+                """
+                UPDATE telemetry_archive_restore_runs
+                SET status='VERIFIED', evidence=%s, completed_at=NOW()
+                WHERE restore_run_id=%s
+                """,
+                (Jsonb(receipt), restore_id),
+            )
+            conn.execute(
+                """
+                UPDATE telemetry_archive_catalog
+                SET restore_status='VERIFIED_ISOLATED_REHYDRATION',
+                  updated_at=NOW()
+                WHERE archive_id=%s
+                """,
+                (archive_id,),
+            )
+        return receipt
+    except Exception as error:
+        shutil.rmtree(namespace, ignore_errors=True)
+        with psycopg.connect(dsn) as conn:
+            conn.execute(
+                """
+                UPDATE telemetry_archive_restore_runs
+                SET status='FAILED',
+                  evidence=%s,
+                  completed_at=NOW()
+                WHERE restore_run_id=%s
+                """,
+                (
+                    Jsonb(
+                        {
+                            "error": str(error),
+                            "failedAt": utcnow().isoformat(),
+                            "activeRawModified": False,
+                        }
+                    ),
+                    restore_id,
+                ),
+            )
+        raise
+
+
 def parser():
     root = argparse.ArgumentParser()
     sub = root.add_subparsers(dest="command", required=True)
@@ -923,6 +1070,11 @@ def parser():
     forensic.add_argument("--archive-id", required=True)
     forensic.add_argument("--output", required=True)
 
+    rehydrate = sub.add_parser("rehydrate")
+    rehydrate.add_argument("--archive-id", required=True)
+    rehydrate.add_argument("--output-root", required=True)
+    rehydrate.add_argument("--requested-by")
+
     return root
 
 
@@ -937,8 +1089,10 @@ def main():
         result = export_archive(args)
     elif args.command == "verify":
         result = verify_archive(args)
-    else:
+    elif args.command == "forensic-export":
         result = forensic_export(args)
+    else:
+        result = isolated_rehydrate(args)
     print(json.dumps(result, sort_keys=True, default=str))
 
 

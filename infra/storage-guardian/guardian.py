@@ -874,7 +874,10 @@ def cycle():
         raise RuntimeError("GUARDIAN_MODE must be OBSERVE, DRY_RUN or ACTIVE")
 
     before = filesystem_snapshot(storage_path)
-    with psycopg.connect(dsn) as conn:
+    # Autocommit keeps read-only probes outside an implicit outer transaction.
+    # Destructive/audit phases below use explicit conn.transaction() blocks so
+    # INTENT, DROP and RESULT are real commits rather than nested savepoints.
+    with psycopg.connect(dsn, autocommit=True) as conn:
         locked = bool(
             conn.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]
         )
@@ -882,7 +885,8 @@ def cycle():
             return {"status": "FOLLOWER", "mode": requested_mode}
 
         try:
-            _reconcile_unfinished_intents(conn)
+            with conn.transaction():
+                _reconcile_unfinished_intents(conn)
             manual = conn.execute(
                 """
                 SELECT manual_pause, paused_reason
@@ -893,27 +897,27 @@ def cycle():
             ).fetchone()
             if manual and manual[0]:
                 snapshot = filesystem_snapshot(storage_path)
-                cycle_id = _insert_cycle(
-                    conn,
-                    storage_domain,
-                    requested_mode,
-                    "PAUSED",
-                    snapshot,
-                    _db_bytes(conn),
-                )
-                _finish_cycle(
-                    conn,
-                    cycle_id,
-                    "PAUSED",
-                    snapshot,
-                    0,
-                    0,
-                    None,
-                    0,
-                    0,
-                    manual[1] or "MANUAL_PAUSE",
-                )
-                conn.commit()
+                with conn.transaction():
+                    cycle_id = _insert_cycle(
+                        conn,
+                        storage_domain,
+                        requested_mode,
+                        "PAUSED",
+                        snapshot,
+                        _db_bytes(conn),
+                    )
+                    _finish_cycle(
+                        conn,
+                        cycle_id,
+                        "PAUSED",
+                        snapshot,
+                        0,
+                        0,
+                        None,
+                        0,
+                        0,
+                        manual[1] or "MANUAL_PAUSE",
+                    )
                 return {
                     "cycleId": str(cycle_id),
                     "mode": "OBSERVE",
@@ -939,7 +943,6 @@ def cycle():
             cycle_id = _insert_cycle(
                 conn, storage_domain, requested_mode, pressure, before, db_bytes
             )
-            conn.commit()
 
             if profile is None:
                 with conn.transaction():

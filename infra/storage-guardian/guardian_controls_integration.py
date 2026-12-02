@@ -116,6 +116,52 @@ class GuardianControlTests(unittest.TestCase):
             first.close()
             second.close()
 
+    def test_unfinished_intent_is_reconciled_before_retry(self):
+        cycle_id = uuid.uuid4()
+        action_id = uuid.uuid4()
+        with psycopg.connect(DSN) as db:
+            db.execute(
+                """INSERT INTO telemetry_guardian_cycles (
+                     cycle_id, storage_domain, guardian_version, mode,
+                     pressure_state, filesystem_before
+                   ) VALUES (
+                     %s,%s,'ci','ACTIVE','HIGH','{}'::jsonb
+                   )""",
+                (cycle_id, DOMAIN),
+            )
+            db.execute(
+                """INSERT INTO telemetry_retirement_actions (
+                     action_id, cycle_id, dataset, chunk_schema, chunk_name,
+                     range_start, range_end, state, reason,
+                     eligibility_evidence, filesystem_before
+                   ) VALUES (
+                     %s,%s,'telemetry_samples','_timescaledb_internal',
+                     'definitely_missing_ci_chunk',
+                     %s,%s,'INTENT','crash-injection',
+                     '{}'::jsonb,'{}'::jsonb
+                   )""",
+                (
+                    action_id,
+                    cycle_id,
+                    datetime(1990,1,1,tzinfo=timezone.utc),
+                    datetime(1990,1,2,tzinfo=timezone.utc),
+                ),
+            )
+            guardian._reconcile_unfinished_intents(db)
+            state = db.execute(
+                """SELECT state
+                   FROM telemetry_retirement_actions
+                   WHERE action_id=%s""",
+                (action_id,),
+            ).fetchone()[0]
+        self.assertEqual(state, "RECONCILED")
+
+    def test_unavailable_filesystem_probe_fails_instead_of_guessing(self):
+        with self.assertRaises((FileNotFoundError, OSError)):
+            guardian.filesystem_snapshot(
+                "/path/that/does/not/exist/site-mapper-ci"
+            )
+
     def test_industrial_observations_cannot_be_made_retirable(self):
         with psycopg.connect(DSN) as db:
             with self.assertRaises(ValueError):

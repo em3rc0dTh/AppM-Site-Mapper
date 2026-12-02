@@ -85,7 +85,8 @@ def telemetry_read_mode():
             WHERE status IN ('RUNNING','COMPLETED')
             ORDER BY started_at DESC, updated_at DESC
             LIMIT 1
-            """
+            """,
+            (),
         ).fetchone()
     return row[0] if row else "LEGACY_ONLY"
 

@@ -1224,6 +1224,17 @@ def cycle():
                     )
                     with conn.transaction():
                         _mark_raw_dropped(conn, candidate, evidence)
+                        if evidence.get("emergencyWindowBreach") is True:
+                            conn.execute(
+                                """
+                                UPDATE telemetry_guardian_runtime_state
+                                SET emergency_window_breach_count =
+                                      emergency_window_breach_count + 1,
+                                    updated_at=NOW()
+                                WHERE storage_domain=%s
+                                """,
+                                (storage_domain,),
+                            )
                         conn.execute(
                             """
                             UPDATE telemetry_retirement_actions

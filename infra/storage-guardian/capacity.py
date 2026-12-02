@@ -246,7 +246,8 @@ def capture_snapshot(dsn, storage_path):
             SELECT pg_current_wal_lsn()::text,
               temp_bytes,
               blk_read_time,
-              blk_write_time
+              blk_write_time,
+              stats_reset
             FROM pg_stat_database
             WHERE datname=current_database()
             """
@@ -267,6 +268,7 @@ def capture_snapshot(dsn, storage_path):
                 "tempBytesCumulative": int(pg[1] or 0),
                 "blockReadMsCumulative": float(pg[2] or 0.0),
                 "blockWriteMsCumulative": float(pg[3] or 0.0),
+                "statsReset": pg[4].isoformat() if pg[4] else None,
                 "timescaleVersion": timescale,
                 "tables": tables,
                 "rawChunkDistribution": _chunk_distribution(conn),
@@ -294,6 +296,13 @@ def derive_measurement(conn, start_snapshot, end_snapshot):
     duration = (ended - started).total_seconds()
     if duration <= 0:
         raise CapacityError("measurement duration must be positive")
+    if (
+        start_snapshot["postgres"].get("statsReset")
+        != end_snapshot["postgres"].get("statsReset")
+    ):
+        raise CapacityError(
+            "PostgreSQL statistics reset during measurement window; rerun measurement"
+        )
 
     tables = {}
     all_tables = set(start_snapshot["postgres"]["tables"]) | set(
@@ -606,6 +615,13 @@ def build_profile(
         drift_window = int(_require_number(
             reserves, "driftWindowSeconds", strictly_positive=True
         ))
+        drift_observation_interval = int(_require_number(
+            reserves, "driftObservationIntervalSeconds", strictly_positive=True
+        ))
+        if drift_observation_interval > drift_window:
+            raise CapacityError(
+                "driftObservationIntervalSeconds must be <= driftWindowSeconds"
+            )
         allow_emergency_breach = reserves.get("allowEmergencyRawWindowBreach")
         if not isinstance(allow_emergency_breach, bool):
             raise CapacityError("allowEmergencyRawWindowBreach must be boolean")
@@ -712,6 +728,7 @@ def build_profile(
             "sourceCaptureRetentionDays": capture_days,
             "driftToleranceMultiplier": drift_multiplier,
             "driftWindowSeconds": drift_window,
+            "driftObservationIntervalSeconds": drift_observation_interval,
             "extendedPreferredSevenDaysSatisfied": (
                 float(measurements["EXTENDED"]["derived"]["durationSeconds"])
                 >= 7 * SECONDS_PER_DAY
@@ -948,6 +965,41 @@ def observe_drift(dsn, storage_path, storage_domain):
         "observedFilesystemBytesPerDay": observed_daily,
         "driftLimitBytesPerDay": limit,
     }
+
+
+def observe_if_due(dsn, storage_path, storage_domain):
+    with psycopg.connect(dsn) as conn:
+        row = conn.execute(
+            """
+            SELECT capacity_profile_id, assumptions,
+              (
+                SELECT max(observed_at)
+                FROM telemetry_capacity_observations o
+                WHERE o.storage_domain=p.storage_domain
+                  AND o.capacity_profile_id=p.capacity_profile_id
+              ) AS last_observed_at
+            FROM telemetry_capacity_profiles p
+            WHERE p.storage_domain=%s AND p.status='APPROVED'
+            ORDER BY p.approved_at DESC
+            LIMIT 1
+            """,
+            (storage_domain,),
+        ).fetchone()
+    if not row:
+        return {"status": "NO_APPROVED_PROFILE"}
+    assumptions = row[1] or {}
+    interval = int(assumptions.get("driftObservationIntervalSeconds", 0))
+    if interval <= 0:
+        raise CapacityError("approved profile drift observation interval missing")
+    if row[2] is not None:
+        elapsed = (utcnow() - row[2]).total_seconds()
+        if elapsed < interval:
+            return {
+                "status": "NOT_DUE",
+                "capacityProfileId": str(row[0]),
+                "secondsUntilDue": max(0, interval - elapsed),
+            }
+    return observe_drift(dsn, storage_path, storage_domain)
 
 
 def load_json_arg(value):

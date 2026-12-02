@@ -137,9 +137,11 @@ QUALITY     1 governed projection valid
 ```
 
 Generic pre-existing alarm publication registries remain backward-compatible: points that omit
-`dataType` still default to FLOAT32 + adjacent quality. The Metasys Eltek v1.3 customer registry is a
-new registry identity and explicitly declares its three customer status fields as UINT16; it does not
-silently mutate any previously published alarm address or datatype.
+`dataType` still default to FLOAT32 + adjacent quality. For the Metasys Eltek v1.3 customer contract,
+the authoritative workbook `Modbus_TCP_v1.3.xlsx` declares the interface as IEEE-754 FLOAT32 with
+two registers per point and ABCD / high-word-first ordering. Therefore its three customer status
+fields at start addresses 1072, 1075 and 1078 are FLOAT32/no-units values, consistent with the
+runtime manifest. No UINT16 reinterpretation is permitted under v1.3.
 
 These points remain **unassigned until commissioning explicitly adds them to the publication
 registry**. No alarm address is guessed from topology, panel position, MQTT point, or SNMP OID.

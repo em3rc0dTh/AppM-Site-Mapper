@@ -123,7 +123,7 @@ El cliente o integrador Metasys debe entregar/confirmar:
 
 Normalmente Modbus TCP no usa username/password. La seguridad principal es segmentación/routing/firewall.
 
-> **Gate obligatorio antes de entrega:** hoy existen documentos del repositorio que no son consistentes respecto del contrato final Modbus/Metasys (FC03 vs FC04 y W vs kW). Antes de congelar la Golden VM debe elegirse y versionarse un único contrato de register map y Function Code. El cliente recibe solo esa revisión congelada.
+> **Contrato Modbus/Metasys congelado:** la revisión aprobada para esta entrega es `Modbus_TCP_v1.3.xlsx`: Modbus TCP, puerto 502, Read Only, **FC04 — Read Input Registers**, IEEE-754 FLOAT32 de dos registros, ABCD/high-word-first, Power en **kW** y Energy en **kWh**, con QDF-2/4/5 en Unit IDs 1/2/3. El cliente recibe y valida únicamente esta revisión congelada; cualquier revisión futura requiere control de versión y aceptación explícita.
 
 ## 3. Matriz de responsabilidades
 
@@ -325,7 +325,7 @@ MQTT mantiene `data/dev/<serial>` y los seriales conocidos conservan su identida
 
 SNMP conserva el profile/OID aprobado. Solo se sustituye el endpoint/secret FIELD cuando la semántica del equipo es la misma.
 
-Modbus conserva el register map congelado que resulte del gate Metasys.
+Modbus conserva el register map congelado `Modbus_TCP_v1.3.xlsx`; no se reinterpreta por cliente ni por el hardening de telemetría.
 
 ## 10. Secuencia de puesta en marcha FIELD
 
@@ -470,7 +470,7 @@ Storage: <70% normal; 70–79% warning; 80–89% acción; 90–94% crítico; >=9
 7. instalación offline desde máquina limpia;
 8. export real OVA/VHDX/QCOW2;
 9. tamaño real del artefacto;
-10. freeze del contrato **Modbus/Metasys** para resolver FC03/FC04 y W/kW;
+10. verificar en SAT que la implementación cumple exactamente el contrato congelado **Modbus_TCP_v1.3.xlsx** (FC04, FLOAT32, kW/kWh, Unit IDs y register map);
 11. SAT de extremo a extremo;
 12. As-Built y handover.
 

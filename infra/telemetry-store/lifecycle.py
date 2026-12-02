@@ -98,7 +98,20 @@ def policy_snapshot(conn):
         "dimensions": dimensions,
         "refreshStrategy": REFRESH_STRATEGY,
     }
-    fingerprint = hashlib.sha256(canonical_json(snapshot).encode()).hexdigest()
+    policy_material = {
+        key: snapshot[key]
+        for key in (
+            "timescaleVersion",
+            "postgresVersion",
+            "continuousAggregates",
+            "jobs",
+            "dimensions",
+            "refreshStrategy",
+        )
+    }
+    fingerprint = hashlib.sha256(
+        canonical_json(policy_material).encode()
+    ).hexdigest()
     return snapshot, fingerprint
 
 
@@ -276,6 +289,21 @@ def freeze_range(dsn, dataset, start, end, actor=None, reason="P8 freeze barrier
         raise ValueError("invalid lifecycle range")
 
     with psycopg.connect(dsn) as conn:
+        chunks = conn.execute(
+            """
+            SELECT range_start, range_end
+            FROM timescaledb_information.chunks
+            WHERE hypertable_schema='public'
+              AND hypertable_name=%s
+              AND range_start < %s AND range_end > %s
+            ORDER BY range_start
+            """,
+            (dataset, end, start),
+        ).fetchall()
+        if len(chunks) != 1 or chunks[0][0] != start or chunks[0][1] != end:
+            raise LifecycleConflict(
+                "P8_FREEZE_RANGE_MUST_MATCH_ONE_PHYSICAL_RAW_CHUNK"
+            )
         p5_run_id = _p5_frozen(conn, start, end)
         p3_refs = _p3_frozen(conn, start, end)
         freeze_digest, rollup_count, rollup_revision = _freeze_digest(conn, start, end)

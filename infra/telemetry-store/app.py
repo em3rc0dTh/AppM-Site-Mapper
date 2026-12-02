@@ -1,6 +1,12 @@
 from industrial import insert_industrial, query_industrial
 from canonical import CanonicalConflict, project_canonical_sample, query_current_samples, upsert_current_state
-from history_router import HistoryQueryError, parse_range, query_history as query_canonical_history, record_watermark
+from history_router import (
+    HistoryQueryError,
+    parse_range,
+    query_history as query_canonical_history,
+    query_history_legacy_aggregate,
+    record_watermark,
+)
 from rollups import advance_lifecycle, materialize_coarse, materialize_hourly
 from lifecycle import (
     LifecycleConflict,
@@ -60,6 +66,32 @@ MAX_READINGS = 256
 ACCESS_TOKEN = os.getenv("TELEMETRY_STORE_TOKEN", "").strip()
 if os.getenv("STORE_ENV") == "production" and len(ACCESS_TOKEN) < 32:
     raise RuntimeError("Production telemetry store requires TELEMETRY_STORE_TOKEN (>=32 chars)")
+
+
+PRIMARY_READ_MODES = {"NEW_READ_PRIMARY", "RETENTION_ELIGIBLE"}
+
+
+def telemetry_read_mode():
+    """Return the latest migration read mode.
+
+    No migration run means legacy reads. This keeps rollout additive until P5
+    explicitly authorizes NEW_READ_PRIMARY.
+    """
+    with psycopg.connect(DSN) as conn:
+        row = conn.execute(
+            """
+            SELECT mode
+            FROM telemetry_migration_runs
+            WHERE status IN ('RUNNING','COMPLETED')
+            ORDER BY started_at DESC, updated_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+    return row[0] if row else "LEGACY_ONLY"
+
+
+def canonical_reads_primary():
+    return telemetry_read_mode() in PRIMARY_READ_MODES
 
 
 def record(value):
@@ -387,17 +419,104 @@ def insert_snmp_batch(payload):
     return {"status": "committed", "acceptedFeeds": len(checked)}
 
 
+def _query_latest_entity_samples_legacy(target_ids, target_type):
+    """Pre-P2 restart recovery used only before the migration read cutover."""
+    if not target_ids or len(target_ids) > 64:
+        raise ValueError("invalid target ids")
+    with psycopg.connect(DSN) as conn:
+        rows = conn.execute(
+            """SELECT recent.sample
+            FROM (SELECT %s::text AS target_type) cfg
+            CROSS JOIN unnest(%s::text[]) AS requested(target_id)
+            CROSS JOIN LATERAL (
+              SELECT s.sample, s.received_at
+              FROM telemetry_entity_samples AS s
+              WHERE s.target_type = cfg.target_type
+                AND s.target_id = requested.target_id
+                AND s.received_at >= NOW() - INTERVAL '7 days'
+              ORDER BY s.received_at DESC
+              LIMIT 4
+            ) recent
+            ORDER BY recent.received_at ASC""",
+            (target_type, target_ids),
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
 def query_latest_entity_samples(target_ids, target_type):
-    """Read P2 durable Current State without scanning historical RAW."""
-    return query_current_samples(DSN, target_ids, target_type)
+    """P5-governed read cutover.
+
+    Before NEW_READ_PRIMARY the legacy bounded scan remains primary. After
+    cutover, P2 is the only current-state source and RAW/history is never used
+    as a silent fallback.
+    """
+    if canonical_reads_primary():
+        return query_current_samples(DSN, target_ids, target_type)
+    return _query_latest_entity_samples_legacy(target_ids, target_type)
+
+
+def _canonical_history_sample(target_id, target_type, point, ordinal):
+    provenance = point.get("provenance") or {}
+    source = provenance.get("sourceIdentity") or "CANONICAL"
+    bucket_start = point["bucketStart"]
+    bucket_end = point["bucketEnd"]
+    reported = {}
+
+    for source_key, target_key, unit in (
+        ("voltage", "voltageV", "V"),
+        ("current", "currentA", "A"),
+        ("power", "powerW", "W"),
+    ):
+        stats = point.get(source_key) or {}
+        value = stats.get("avgValue")
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            reported[target_key] = {
+                "value": float(value),
+                "unit": unit,
+                "observedAt": bucket_start,
+            }
+
+    energy = point.get("energy") or {}
+    delta = energy.get("energyDeltaKwh")
+    if isinstance(delta, (int, float)) and math.isfinite(delta):
+        reported["energyDeltaKwh"] = {
+            "value": float(delta),
+            "unit": "kWh",
+            "observedAt": bucket_start,
+        }
+
+    return {
+        "bindingId": f"canonical-history:{target_id}:{ordinal}",
+        "targetId": target_id,
+        "targetType": target_type,
+        "entityId": target_id,
+        "entityKind": target_type,
+        "sourceIdentity": source,
+        "reported": reported,
+        "receivedAt": bucket_end,
+        "sourceObservedAt": bucket_start,
+        "protocol": "BFDB",
+    }
 
 
 def query_entity_history(target_id, target_type, window):
+    if target_type == "EQUIPMENT" and canonical_reads_primary():
+        start, end = parse_range({"window": [window]})
+        result = query_canonical_history(
+            DSN,
+            target_id,
+            start,
+            end,
+            "AUTO",
+            1000,
+        )
+        return [
+            _canonical_history_sample(target_id, target_type, point, index)
+            for index, point in enumerate(result["points"])
+        ]
+
     interval, bucket = WINDOWS[window]
-    # One last packet per source/binding per bucket, not an invented average
-    # of incompatible metrics. Calculate bucket once: psycopg creates separate
-    # PostgreSQL parameters for repeated %s, even if the same value is passed.
-    # DISTINCT ON must use exactly the same expression as the first ORDER BY.
+    # Legacy compatibility before P5 read-primary cutover.
     with psycopg.connect(DSN) as conn:
         rows = conn.execute("""SELECT sample FROM (
           SELECT DISTINCT ON (bucket, source_identity, binding_id)
@@ -412,6 +531,68 @@ def query_entity_history(target_id, target_type, window):
           LIMIT 1000
         ) recent ORDER BY received_at ASC""", (bucket, target_id, target_type, interval)).fetchall()
     return [row[0] for row in rows]
+
+
+def _resolve_energy_identities(serial, raw_point_ids):
+    """Resolve current BFDB source-point identities to canonical breaker energy identities.
+
+    P2 is preferred so the mapping survives RAW retirement. Recent RAW is a
+    pre-cutover/repair fallback only for mapping evidence.
+    """
+    if not raw_point_ids:
+        return {}
+    with psycopg.connect(DSN) as conn:
+        rows = conn.execute(
+            """
+            WITH direct AS (
+              SELECT cs.sample->>'sourcePointId' AS raw_point_id,
+                     cs.target_id AS energy_identity_id,
+                     cs.received_at
+              FROM telemetry_current_state AS cs
+              WHERE cs.source_identity = %s
+                AND cs.target_type = 'EQUIPMENT'
+                AND cs.sample->>'sourcePointId' IS NOT NULL
+            ),
+            nested AS (
+              SELECT reading->>'rawPointId' AS raw_point_id,
+                     reading->>'breakerId' AS energy_identity_id,
+                     cs.received_at
+              FROM telemetry_current_state AS cs
+              CROSS JOIN LATERAL jsonb_array_elements(
+                CASE
+                  WHEN jsonb_typeof(cs.sample->'breakerReadings') = 'array'
+                    THEN cs.sample->'breakerReadings'
+                  ELSE '[]'::jsonb
+                END
+              ) AS reading
+              WHERE cs.source_identity = %s
+            ),
+            raw_fallback AS (
+              SELECT raw_point_id,
+                     breaker_id AS energy_identity_id,
+                     received_at
+              FROM telemetry_samples
+              WHERE source_identity = %s
+                AND raw_point_id = ANY(%s)
+                AND breaker_id IS NOT NULL
+            ),
+            candidates AS (
+              SELECT * FROM direct
+              UNION ALL
+              SELECT * FROM nested
+              UNION ALL
+              SELECT * FROM raw_fallback
+            )
+            SELECT DISTINCT ON (raw_point_id)
+              raw_point_id, energy_identity_id
+            FROM candidates
+            WHERE raw_point_id = ANY(%s)
+              AND energy_identity_id IS NOT NULL
+            ORDER BY raw_point_id, received_at DESC
+            """,
+            (serial, serial, serial, raw_point_ids, raw_point_ids),
+        ).fetchall()
+    return {row[0]: row[1] for row in rows}
 
 
 
@@ -615,6 +796,22 @@ def query_history(serial, window, raw_point_ids):
     if window not in WINDOWS:
         raise ValueError("unsupported window")
 
+    if canonical_reads_primary() and raw_point_ids:
+        mapping = _resolve_energy_identities(serial, raw_point_ids)
+        requested = set(raw_point_ids)
+        if set(mapping) != requested:
+            raise HistoryQueryError("AMBIGUOUS_IDENTITY")
+        identities = [mapping[raw_point_id] for raw_point_id in raw_point_ids]
+        start, end = parse_range({"window": [window]})
+        return query_history_legacy_aggregate(
+            DSN,
+            identities,
+            start,
+            end,
+            "AUTO",
+            1000,
+        )
+
     interval, bucket = WINDOWS[window]
     params = [bucket, serial, interval]
     raw_filter = ""
@@ -802,6 +999,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 self.send_json(HTTPStatus.OK, {"samples": query_entity_history(target_id, target_type, window)})
+            except HistoryQueryError as error:
+                status = HTTPStatus.NOT_FOUND if error.code == "NO_DATA" else HTTPStatus.CONFLICT
+                self.send_json(status, {"error": error.code})
             except Exception:
                 self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "entity history query failed"})
             return
@@ -831,6 +1031,9 @@ class Handler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {"serial": serial, "window": window, "points": points},
             )
+        except HistoryQueryError as error:
+            status = HTTPStatus.NOT_FOUND if error.code == "NO_DATA" else HTTPStatus.CONFLICT
+            self.send_json(status, {"error": error.code})
         except Exception:
             self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "history query failed"})
 

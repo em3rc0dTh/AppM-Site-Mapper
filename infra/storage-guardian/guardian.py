@@ -157,10 +157,15 @@ def load_authorization(conn, storage_domain, profile_id):
         "p3Certified",
         "p4Certified",
         "p5Certified",
+        "p6Certified",
+        "p7ArchiveCertified",
         "p8LifecycleCertified",
         "p9WireCertified",
         "p10CapacityCertified",
         "qdfContractsCertified",
+        "goldenPathCertified",
+        "uiHierarchyCertified",
+        "failureInjectionCertified",
         "p11Passed",
     )
     if any(evidence.get(key) is not True for key in required_true):

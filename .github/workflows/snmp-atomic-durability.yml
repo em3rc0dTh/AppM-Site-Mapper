@@ -62,6 +62,12 @@ jobs:
           docker compose -f docker-compose.telemetry.yml --profile guardian run --rm \
             -v "$PWD/infra/storage-guardian/capacity_integration.py:/app/capacity_integration.py:ro" \
             --entrypoint python storage-guardian /app/capacity_integration.py
+
+      - name: Certify P6 P8 RAW Retirement Golden Path on disposable chunk
+        run: |
+          docker compose -f docker-compose.telemetry.yml --profile guardian run --rm \
+            -v "$PWD/infra/storage-guardian/guardian_integration.py:/app/guardian_integration.py:ro" \
+            --entrypoint python storage-guardian /app/guardian_integration.py
       - name: Sanitize failure diagnostics
         if: failure()
         run: docker compose -f docker-compose.telemetry.yml logs --tail=40 telemetry-store timescaledb

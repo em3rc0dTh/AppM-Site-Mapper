@@ -203,6 +203,15 @@ export class MongoObservationStore implements ObservationStore {
     await this.db
       .collection('industrial_timescale_outbox')
       .createIndex({ availableAt: 1, createdAt: 1 });
+    await this.db
+      .collection('telemetry_canonical_outbox')
+      .createIndex({ deliveryId: 1 }, { unique: true });
+    await this.db
+      .collection('telemetry_canonical_outbox')
+      .createIndex({ availableAt: 1, createdAt: 1 });
+    await this.db
+      .collection('telemetry_canonical_outbox')
+      .createIndex({ sourceIdentity: 1, createdAt: 1 });
     await this.db.collection('industrial_sources').createIndex({ key: 1 }, { unique: true });
     await this.db.collection('industrial_events').createIndex({ eventId: 1 }, { unique: true });
     await this.db
@@ -262,6 +271,19 @@ export class MongoObservationStore implements ObservationStore {
           },
           { session },
         );
+        if (batch.envelope.protocol === 'MQTT') {
+          await this.db.collection('telemetry_canonical_outbox').insertOne(
+            {
+              deliveryId: batch.id,
+              sourceIdentity: batch.envelope.sourceIdentity,
+              createdAt: new Date(),
+              availableAt: new Date(),
+              attempts: 0,
+              envelopeJson: JSON.stringify(batch.envelope),
+            },
+            { session },
+          );
+        }
         if (process.env.INDUSTRIAL_TIMESCALE_ENABLED === 'true') {
           const outbox = this.db.collection('industrial_timescale_outbox');
           for (let i = 0; i < batch.signals.length; i += 100) {

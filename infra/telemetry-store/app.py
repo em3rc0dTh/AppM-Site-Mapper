@@ -824,6 +824,7 @@ if __name__ == "__main__":
         conn.execute(Path(__file__).with_name("005-snmp-feed-energy.sql").read_text())
         conn.execute(Path(__file__).with_name("006-current-calibration.sql").read_text())
         conn.execute(Path(__file__).with_name("007-canonical-current-energy.sql").read_text())
+        conn.execute(Path(__file__).with_name("008-historical-rollups.sql").read_text())
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"SITE_MAPPER_TELEMETRY_STORE_READY host={HOST} port={PORT}", flush=True)
     server.serve_forever()

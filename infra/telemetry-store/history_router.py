@@ -469,7 +469,14 @@ def _merge_hourly_with_raw(conn, identity, start, end):
     return sorted(permanent + fallback, key=lambda p: (p["bucketStart"], str(p["provenance"])))
 
 
-def query_history(dsn, identity, start, end, requested="AUTO", point_budget=DEFAULT_POINT_BUDGET):
+def _query_history_conn(
+    conn,
+    identity,
+    start,
+    end,
+    requested="AUTO",
+    point_budget=DEFAULT_POINT_BUDGET,
+):
     if not isinstance(identity, str) or not identity.strip() or len(identity) > 160:
         raise ValueError("invalid energy identity")
     start = _utc(start)
@@ -482,66 +489,182 @@ def query_history(dsn, identity, start, end, requested="AUTO", point_budget=DEFA
         raise ValueError("invalid point budget")
 
     requested = requested.upper()
+    raw = raw_watermark(conn)
+    effective = _select_resolution(conn, start, end, requested, point_budget)
+    if effective == "RAW":
+        points = _query_raw(conn, identity, start, end, "RAW")
+        tiers = ["RAW"] if points else []
+        effective_resolution = "5m"
+    elif effective == "HOURLY":
+        points = _merge_hourly_with_raw(conn, identity, start, end)
+        tiers = sorted({point["sourceTier"] for point in points})
+        effective_resolution = "1h"
+    else:
+        points = _query_rollup(conn, identity, start, end, effective)
+        tiers = [effective] if points else []
+        effective_resolution = "1d" if effective == "DAILY" else "1mo"
+
+    if not points:
+        raise HistoryQueryError("NO_DATA")
+
+    if len(points) > point_budget:
+        raise HistoryQueryError("RESOLUTION_UNAVAILABLE")
+
+    first_bucket = datetime.fromisoformat(points[0]["bucketStart"])
+    last_bucket_end = max(datetime.fromisoformat(p["bucketEnd"]) for p in points)
+    exact_start = first_bucket == start
+    exact_end = last_bucket_end == end
+    partial_boundaries = []
+    if first_bucket < start:
+        partial_boundaries.append(points[0]["bucketStart"])
+    if last_bucket_end > end:
+        partial_boundaries.append(points[-1]["bucketStart"])
+
+    gap_count = sum(
+        int((point.get("energy") or {}).get("gapIntervals", 0))
+        for point in points
+    )
+    degraded = (
+        requested not in ("AUTO", effective)
+        and not (requested == "RAW" and effective == "RAW")
+    )
+
+    return {
+        "schemaVersion": 1,
+        "energyIdentityId": identity,
+        "requestedFrom": start.isoformat(),
+        "requestedTo": end.isoformat(),
+        "effectiveFrom": first_bucket.isoformat(),
+        "effectiveTo": last_bucket_end.isoformat(),
+        "requestedResolution": requested,
+        "effectiveResolution": effective_resolution,
+        "tiersUsed": tiers,
+        "rawAvailable": _raw_overlaps(raw, start, end),
+        "exactRange": exact_start and exact_end,
+        "degradedResolution": degraded,
+        "gapCount": gap_count,
+        "partialBoundaryBuckets": partial_boundaries,
+        "coverage": "PARTIAL" if gap_count or partial_boundaries else "COMPLETE",
+        "points": points,
+    }
+
+
+def query_history(dsn, identity, start, end, requested="AUTO", point_budget=DEFAULT_POINT_BUDGET):
     with psycopg.connect(dsn) as conn:
-        raw = raw_watermark(conn)
+        return _query_history_conn(
+            conn,
+            identity,
+            start,
+            end,
+            requested,
+            point_budget,
+        )
+
+
+def query_history_legacy_aggregate(
+    dsn,
+    identities,
+    start,
+    end,
+    requested="AUTO",
+    point_budget=DEFAULT_POINT_BUDGET,
+):
+    """P4-backed compatibility projection for the existing BDFB/PANEL chart API.
+
+    V/I/P preserve the legacy chart's AVG presentation, but use mergeable
+    sum/count statistics rather than AVG(AVG). Energy is interval consumption:
+    the sum of canonical energyDeltaKwh across unique breaker identities.
+    """
+    identities = list(dict.fromkeys(identities))
+    if not identities or len(identities) > 256:
+        raise ValueError("invalid energy identities")
+    if any(
+        not isinstance(identity, str)
+        or not identity.strip()
+        or len(identity) > 160
+        for identity in identities
+    ):
+        raise ValueError("invalid energy identity")
+
+    start = _utc(start)
+    end = _utc(end)
+    requested = requested.upper()
+    aggregates = {}
+
+    with psycopg.connect(dsn) as conn:
+        # Resolution is a range/storage property, not an identity-by-identity
+        # choice. Select it once so the compatibility response has one grid.
         effective = _select_resolution(conn, start, end, requested, point_budget)
-        if effective == "RAW":
-            points = _query_raw(conn, identity, start, end, "RAW")
-            tiers = ["RAW"] if points else []
-            effective_resolution = "5m"
-        elif effective == "HOURLY":
-            points = _merge_hourly_with_raw(conn, identity, start, end)
-            tiers = sorted({point["sourceTier"] for point in points})
-            effective_resolution = "1h"
-        else:
-            points = _query_rollup(conn, identity, start, end, effective)
-            tiers = [effective] if points else []
-            effective_resolution = "1d" if effective == "DAILY" else "1mo"
 
-        if not points:
-            raise HistoryQueryError("NO_DATA")
+        for identity in identities:
+            if effective == "RAW":
+                points = _query_raw(conn, identity, start, end, "RAW")
+            elif effective == "HOURLY":
+                points = _merge_hourly_with_raw(conn, identity, start, end)
+            else:
+                points = _query_rollup(conn, identity, start, end, effective)
 
-        if len(points) > point_budget:
-            raise HistoryQueryError("RESOLUTION_UNAVAILABLE")
+            for point in points:
+                bucket = point["bucketStart"]
+                item = aggregates.setdefault(
+                    bucket,
+                    {
+                        "voltageSum": 0.0,
+                        "voltageCount": 0,
+                        "currentSum": 0.0,
+                        "currentCount": 0,
+                        "powerSum": 0.0,
+                        "powerCount": 0,
+                        "energyDeltaKwh": 0.0,
+                        "energyPresent": False,
+                        "active": set(),
+                    },
+                )
 
-        first_bucket = datetime.fromisoformat(points[0]["bucketStart"])
-        last_bucket_end = max(datetime.fromisoformat(p["bucketEnd"]) for p in points)
-        exact_start = first_bucket == start
-        exact_end = last_bucket_end == end
-        partial_boundaries = []
-        if first_bucket < start:
-            partial_boundaries.append(points[0]["bucketStart"])
-        if last_bucket_end > end:
-            partial_boundaries.append(points[-1]["bucketStart"])
+                for metric_name, sum_key, count_key in (
+                    ("voltage", "voltageSum", "voltageCount"),
+                    ("current", "currentSum", "currentCount"),
+                    ("power", "powerSum", "powerCount"),
+                ):
+                    metric = point.get(metric_name) or {}
+                    count = int(metric.get("validCount") or 0)
+                    value_sum = metric.get("sumValue")
+                    if count > 0 and isinstance(value_sum, (int, float)) and math.isfinite(value_sum):
+                        item[sum_key] += float(value_sum)
+                        item[count_key] += count
 
-        gap_count = sum(
-            int((point.get("energy") or {}).get("gapIntervals", 0))
-            for point in points
-        )
-        degraded = (
-            requested not in ("AUTO", effective)
-            and not (requested == "RAW" and effective == "RAW")
-        )
+                energy = point.get("energy") or {}
+                delta = energy.get("energyDeltaKwh")
+                if isinstance(delta, (int, float)) and math.isfinite(delta):
+                    item["energyDeltaKwh"] += float(delta)
+                    item["energyPresent"] = True
 
-        return {
-            "schemaVersion": 1,
-            "energyIdentityId": identity,
-            "requestedFrom": start.isoformat(),
-            "requestedTo": end.isoformat(),
-            "effectiveFrom": first_bucket.isoformat(),
-            "effectiveTo": last_bucket_end.isoformat(),
-            "requestedResolution": requested,
-            "effectiveResolution": effective_resolution,
-            "tiersUsed": tiers,
-            "rawAvailable": _raw_overlaps(raw, start, end),
-            "exactRange": exact_start and exact_end,
-            "degradedResolution": degraded,
-            "gapCount": gap_count,
-            "partialBoundaryBuckets": partial_boundaries,
-            "coverage": "PARTIAL" if gap_count or partial_boundaries else "COMPLETE",
-            "points": points,
+                if (
+                    int(point.get("observationCount") or 0) > 0
+                    or item["energyPresent"]
+                ):
+                    item["active"].add(identity)
+
+    if not aggregates:
+        raise HistoryQueryError("NO_DATA")
+
+    def average(item, sum_key, count_key):
+        count = item[count_key]
+        return item[sum_key] / count if count > 0 else None
+
+    return [
+        {
+            "observedAt": bucket,
+            "voltageV": average(item, "voltageSum", "voltageCount"),
+            "currentA": average(item, "currentSum", "currentCount"),
+            "powerW": average(item, "powerSum", "powerCount"),
+            "energyKwh": (
+                item["energyDeltaKwh"] if item["energyPresent"] else None
+            ),
+            "activeBreakers": len(item["active"]),
         }
-
+        for bucket, item in sorted(aggregates.items())
+    ]
 
 def parse_range(query):
     now = datetime.now(UTC)

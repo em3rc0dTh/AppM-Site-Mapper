@@ -84,15 +84,14 @@ class EntityHistoryQueryTests(unittest.TestCase):
                 self.assertIn(") recent ORDER BY received_at ASC", sql)
 
 
-    def test_latest_entity_query_preserves_independent_points(self):
+    def test_latest_entity_query_reads_p2_current_state_without_raw_scan(self):
         self.app.query_latest_entity_samples(["feed-A", "feed-B"], "ACCESS_PORT")
         sql, params = self.connection.executed[-1]
         self.assertEqual(params, ("ACCESS_PORT", ["feed-A", "feed-B"]))
-        self.assertNotIn("ROW_NUMBER()", sql)
-        self.assertIn("unnest(%s::text[])", sql)
-        self.assertIn("CROSS JOIN LATERAL", sql)
-        self.assertIn("s.target_id = requested.target_id", sql)
-        self.assertIn("LIMIT 4", sql)
+        self.assertIn("FROM telemetry_current_state", sql)
+        self.assertIn("target_id = ANY(%s)", sql)
+        self.assertNotIn("telemetry_entity_samples", sql)
+        self.assertNotIn("NOW() - INTERVAL", sql)
 
 
     def test_snmp_series_queries_raw_paired_current_voltage_and_bounded_energy(self):

@@ -41,7 +41,7 @@ INSERT INTO telemetry_retention_policy
   (dataset, retention_class, archive_policy, enabled)
 VALUES
   ('telemetry_samples', 'RAW_RETIRABLE', 'NONE', FALSE),
-  ('telemetry_entity_samples', 'RAW_RETIRABLE', 'NONE', FALSE),
+  ('telemetry_entity_samples', 'PROTECTED_NO_POLICY', 'NONE', FALSE),
   ('industrial_observations', 'PROTECTED_NO_POLICY', 'NONE', FALSE)
 ON CONFLICT (dataset) DO NOTHING;
 

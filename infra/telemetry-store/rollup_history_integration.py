@@ -262,6 +262,34 @@ class RollupHistoryTests(unittest.TestCase):
         self.assertEqual(response["points"][0]["sourceTier"], "HOURLY")
         self.assertIn("energyDeltaKwh", response["points"][0]["energy"])
 
+    def test_legacy_chart_adapter_uses_weighted_stats_and_interval_energy(self):
+        t0 = self.day + timedelta(hours=5)
+        t1 = t0 + timedelta(minutes=10)
+        self.project(t0, "compat-1", current=10.0, voltage=50.0)
+        self.project(t1, "compat-2", current=12.0, voltage=50.0)
+
+        rollups.materialize_hourly(DSN, t0, t0 + timedelta(hours=1))
+        for target in ("FINALIZED", "VERIFIED", "FROZEN"):
+            rollups.advance_lifecycle(
+                DSN, "HOURLY", t0, t0 + timedelta(hours=1), target
+            )
+
+        points = history.query_history_legacy_aggregate(
+            DSN,
+            [self.breaker],
+            t0,
+            t0 + timedelta(hours=1),
+            requested="HOURLY",
+            point_budget=1000,
+        )
+        self.assertEqual(len(points), 1)
+        self.assertEqual(points[0]["activeBreakers"], 1)
+        self.assertAlmostEqual(points[0]["voltageV"], 50.0, places=12)
+        self.assertAlmostEqual(points[0]["currentA"], 11.0, places=12)
+        self.assertAlmostEqual(points[0]["powerW"], 550.0, places=12)
+        expected_energy = ((500.0 + 600.0) / 2.0) * 600.0 / 3_600_000.0
+        self.assertAlmostEqual(points[0]["energyKwh"], expected_energy, places=12)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

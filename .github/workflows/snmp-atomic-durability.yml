@@ -82,6 +82,12 @@ jobs:
           node scripts/operations/verify-modbus-v1-3-contract.mjs
           node --test infra/modbus-tcp/point-registry.test.mjs infra/modbus-tcp/server.test.mjs
 
+      - name: Certify P6 operator controls and failure injection
+        run: |
+          docker compose -f docker-compose.telemetry.yml --profile guardian run --rm \
+            -v "$PWD/infra/storage-guardian/guardian_controls_integration.py:/app/guardian_controls_integration.py:ro" \
+            --entrypoint python storage-guardian /app/guardian_controls_integration.py
+
       - name: Certify P6 P8 RAW Retirement Golden Path on disposable chunk
         run: |
           docker compose -f docker-compose.telemetry.yml --profile guardian run --rm \

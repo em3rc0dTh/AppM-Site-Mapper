@@ -109,7 +109,6 @@ def _payload_hash(
         "calibrationVersion": calibration_version,
         "maxGapSeconds": max_gap_seconds,
         "authorityVersion": "SITE_MAPPER_VI_V1",
-        "provenance": provenance or {},
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()

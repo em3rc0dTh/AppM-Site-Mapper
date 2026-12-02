@@ -168,6 +168,10 @@ def set_policy(conn, storage_domain, dataset, retention_class, archive_policy, e
         raise ValueError("invalid archive policy")
     if dataset == "industrial_observations" and retention_class != "PROTECTED_NO_POLICY":
         raise ValueError("industrial_observations is protected by the frozen contract")
+    if dataset == "telemetry_entity_samples" and retention_class != "PROTECTED_NO_POLICY":
+        raise ValueError(
+            "telemetry_entity_samples remains protected in v1 until its generic entity-history semantics have a certified permanent replacement"
+        )
     if retention_class in ("PERMANENT", "PROTECTED_NO_POLICY") and enabled:
         raise ValueError("non-retirable datasets cannot be enabled for retirement")
     if retention_class == "RAW_ARCHIVE_REQUIRED" and archive_policy != "REQUIRED":

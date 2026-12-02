@@ -9,6 +9,7 @@ import os
 import uuid
 import unittest
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import psycopg
@@ -505,15 +506,14 @@ class GuardianGoldenPathTests(unittest.TestCase):
         self.assertEqual(action, "SUCCESS")
 
         # P4 must still serve permanent HOURLY after the raw chunk is gone.
-        query = (
-            STORE
-            + "/canonical-history?energyIdentityId="
-            + self.breaker
-            + "&from="
-            + self.start.isoformat()
-            + "&to="
-            + self.end.isoformat()
-            + "&resolution=HOURLY&pointBudget=5000"
+        query = STORE + "/canonical-history?" + urlencode(
+            {
+                "energyIdentityId": self.breaker,
+                "from": self.start.isoformat(),
+                "to": self.end.isoformat(),
+                "resolution": "HOURLY",
+                "pointBudget": "5000",
+            }
         )
         request = Request(
             query,

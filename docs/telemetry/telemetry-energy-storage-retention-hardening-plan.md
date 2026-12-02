@@ -6719,7 +6719,7 @@ The closure review checked whether P0-P11 still contains any unresolved **design
 
 ### Repository drift review
 
-At closure time the planning branch is 19 commits ahead and 7 commits behind current `main`.
+At closure time the planning branch remains **7 commits behind current `main`** because CAL-01 UI work landed after the planning branch diverged. The planning diff against current `main` is limited to documentation: the hardening plan, the Modbus output contract correction, and the client delivery runbook correction.
 
 The seven newer `main` commits modify only CAL-01 UI documentation/components/messages/tests:
 

@@ -6096,6 +6096,9 @@ Certification uses distinct environments.
 | E-13 | Concurrent ingestion | Serialized result equals one canonical ordered stream | ACTIVE BLOCKER |
 | E-14 | Future authority failover if enabled | Exactly one active authority; no overlap/double count | CONDITIONAL |
 | E-15 | Future meter reset/rollover if enabled | Logical lifetime remains non-decreasing via epoch/offset | CONDITIONAL |
+| E-16 | Production cadence/profile | `max_integration_gap` covers certified expected inter-arrival+jitter or Energy is explicitly unavailable; nominal 5-minute BFDB cannot be certified with an unexamined 120 s default | ACTIVE BLOCKER |
+| E-17 | MQTT crash between capture and canonical commit | Durable projection work survives; retry applies P1/P2 exactly once | ACTIVE BLOCKER |
+| E-18 | Energy identity continuity transfer | replacement carries lifetime only with explicit same-service continuity; repurposed circuit gets a new energy identity | ACTIVE BLOCKER |
 
 Numeric evidence must compare expected delta to canonical persisted delta/lifetime using an explicitly recorded Float64/NUMERIC tolerance, not a business percentage such as +/-5%.
 
@@ -6117,6 +6120,8 @@ Numeric evidence must compare expected delta to canonical persisted delta/lifeti
 | C-12 | Breaker replacement | New identity does not inherit old current state implicitly | ACTIVE BLOCKER |
 | C-13 | Energy projection | P2 Energy exactly reflects committed P1 lifetime; no independent integration | ACTIVE BLOCKER |
 | C-14 | Guardian pressure | Current State tables are never selected as retirement candidates | ACTIVE BLOCKER |
+| C-15 | Baseline pending | V/I/P may remain current, but Energy is unavailable/reconciliation-required and never silently `0 kWh` until P1 baseline is certified | ACTIVE BLOCKER |
+| C-16 | Projection backlog | captured-but-undelivered MQTT events replay into P1/P2 without losing ordering or scanning ordinary history | ACTIVE BLOCKER |
 
 ### 15.9 P3 — Permanent Rollup gates
 
@@ -6176,6 +6181,9 @@ Numeric evidence must compare expected delta to canonical persisted delta/lifeti
 | M-15 | New-read shadow | Legacy vs router agree at same resolution within gate-specific tolerances | ACTIVE BLOCKER |
 | M-16 | Read cutover rollback | Legacy read path can be restored before RAW retirement | RELEASE BLOCKER |
 | M-17 | End of P5 | RAW row/chunk count proves no destructive deletion occurred | ACTIVE BLOCKER |
+| M-18 | T0 baseline-pending bridge | post-T0 deltas are preserved exactly once and atomically attached to the certified baseline; no silent-zero lifetime | ACTIVE BLOCKER |
+| M-19 | SOURCE CAPTURE TTL | TTL/earliest expiry is inventoried; REQUIRED full-envelope evidence is archived before expiry or migration cannot claim full-fidelity preservation | ACTIVE BLOCKER |
+| M-20 | Canonical projection backlog | required source/range backlog is zero/reconciled before VERIFY/FREEZE | ACTIVE BLOCKER |
 
 ### 15.12 P6 — Storage Guardian gates
 
@@ -6200,6 +6208,8 @@ Numeric evidence must compare expected delta to canonical persisted delta/lifeti
 | G-17 | LOW/TARGET reached | Loop stops; hysteresis works | ACTIVE BLOCKER |
 | G-18 | Cycle cap reached above HIGH | Exits safely and resumes later | RELEASE BLOCKER |
 | G-19 | Audit | Every destructive action has intent/result and before/after storage evidence | ACTIVE BLOCKER |
+| G-20 | Projection backlog | Guardian refuses a cohort with captured-but-uncommitted canonical projection work | ACTIVE BLOCKER |
+| G-21 | Non-contiguous retirement | leapfrog is blocked unless P8 proves exact-range refresh exclusion; no refresh window crosses a dropped hole | ACTIVE BLOCKER |
 
 ### 15.13 P7 — COLD Archive gates
 
@@ -6220,6 +6230,8 @@ These gates are conditional on archive policy.
 | A-11 | Rehydration isolation | Does not change P1/P2/LIVE/Modbus | ACTIVE BLOCKER when rehydration is enabled |
 | A-12 | Archive later offline | Current/Lifetime/P4 permanent history remain operational | RELEASE BLOCKER |
 | A-13 | Staging low disk | Archive refuses before exhausting operational filesystem | ACTIVE BLOCKER when local staging is used |
+| A-14 | SOURCE CAPTURE REQUIRED | original envelope archive is exported/read back before Mongo TTL expiry; Timescale canonical rows alone do not satisfy full-envelope policy | ACTIVE BLOCKER when SOURCE CAPTURE is REQUIRED |
+| A-15 | Archive commit | VERIFIED object with failed/missing final catalog commit does not satisfy REQUIRED policy; only COMMITTED does | ACTIVE BLOCKER when REQUIRED |
 
 ### 15.14 P8 — Timescale Lifecycle gates
 
@@ -6239,6 +6251,7 @@ These gates are conditional on archive policy.
 | T-12 | DB restore | Guardian returns to OBSERVE until lifecycle reconciliation passes | ACTIVE BLOCKER |
 | T-13 | Timescale version | Exact PostgreSQL/Timescale version pinned and lifecycle UAT passed | RELEASE BLOCKER |
 | T-14 | industrial_observations | No destructive policy applied | ACTIVE BLOCKER |
+| T-15 | Refresh holes | every FROZEN/RAW_DROPPED range is excluded; rolling frontier cannot cross a non-contiguous dropped hole | ACTIVE BLOCKER |
 
 ### 15.15 P9 — Modbus / Metasys gates
 
@@ -6280,13 +6293,16 @@ Existing `verify-modbus-v1-3-contract.mjs`, Modbus unit tests and field/read-onl
 | K-10 | Capacity profile | Versioned/approved profile exists and is bound to deployment | ACTIVE BLOCKER |
 | K-11 | Guardian mode before profile | Remains OBSERVE | ACTIVE BLOCKER |
 | K-12 | Capacity drift | Observed growth can mark model DRIFTED and trigger recalculation/alarm | RELEASE BLOCKER |
+| K-13 | SOURCE CAPTURE growth | Mongo capture/TTL and REQUIRED source-envelope archive growth are included in the storage profile rather than hidden from Timescale sizing | ACTIVE BLOCKER |
 
 ### 15.17 Cross-contract destructive certification
 
-Before the **first** real RAW chunk can be retired in any environment, one end-to-end destructive certification must prove the complete chain:
+Before the **first production** CANONICAL RAW chunk can be retired, an end-to-end destructive certification in an approved disposable/staging/UAT environment must first prove the complete chain:
 
 ```text
 accepted telemetry
+-> durable SOURCE CAPTURE + canonical projection work where applicable
+-> canonical projection backlog drained/idempotently committed
 -> P1 lifetime
 -> P2 current
 -> P3 permanent rollup
@@ -6319,8 +6335,9 @@ For the selected disposable historical cohort, capture BEFORE:
 - P4 representative history query responses;
 - Modbus FC04 representative decoded tuples;
 - filesystem free/used bytes;
-- archive manifest/checksum when required;
-- refresh policy/frontier;
+- archive manifest/checksum and COMMITTED catalog status when required;
+- canonical projection backlog/cursor status;
+- refresh policy/frontier/excluded ranges;
 - lifecycle state.
 
 Execute one approved retirement action.
@@ -6519,21 +6536,24 @@ Regardless of optional features, these conditions can never be omitted:
 3. gaps do not invent consumption;
 4. restart preserves P1 lifetime;
 5. restart restores P2 Current State without making it fresh;
-6. calibration boundaries remain attributable;
-7. RAW removal does not change Current State;
-8. RAW removal does not change P1 lifetime;
-9. RAW removal does not change Modbus/Metasys current values;
-10. old historical queries remain available from permanent tiers;
-11. hourly V/I/P statistics remain after RAW deletion;
-12. hourly/daily/monthly Energy reconciles;
-13. topology changes do not rewrite historical attribution;
-14. Guardian never retires a range lacking verified permanent representation;
-15. FROZEN/RAW_DROPPED history cannot be destroyed by a later Timescale refresh;
-16. HIGH/LOW/EMERGENCY behavior preserves required absolute free-space reserves;
-17. current 24h/7d/15d/1M behavior remains compatible;
-18. 1Y/from-to behavior is certified before UI release;
-19. Modbus frozen addresses/Unit IDs/FC04/FLOAT32/units remain unchanged;
-20. P6 ACTIVE is impossible without an approved P10 capacity profile and P11 evidence bundle.
+6. captured MQTT work survives crash-before-canonical-commit and replays exactly once;
+7. calibration boundaries remain attributable;
+8. CANONICAL RAW removal does not change Current State;
+9. CANONICAL RAW removal does not change P1 lifetime;
+10. CANONICAL RAW removal does not change Modbus/Metasys current values;
+11. old historical queries remain available from permanent tiers;
+12. hourly V/I/P statistics remain after CANONICAL RAW deletion;
+13. hourly/daily/monthly Energy reconciles;
+14. topology changes do not rewrite historical attribution;
+15. Guardian never retires a range lacking verified permanent representation;
+16. FROZEN/RAW_DROPPED history cannot be destroyed by a later Timescale refresh;
+17. production Energy cadence/gap profile is certified;
+18. REQUIRED SOURCE CAPTURE archive completes before its independent TTL expiry;
+19. HIGH/LOW/EMERGENCY behavior preserves required absolute free-space reserves;
+20. current 24h/7d/15d/1M behavior remains compatible;
+21. 1Y/from-to behavior is certified before UI release;
+22. Modbus frozen addresses/Unit IDs/FC04/FLOAT32/units remain unchanged;
+23. P6 ACTIVE is impossible without an approved P10 capacity profile and P11 evidence bundle.
 
 ### 15.28 P11 frozen invariants
 
@@ -6552,22 +6572,45 @@ Regardless of optional features, these conditions can never be omitted:
 13. No destructive test is performed against irreplaceable production evidence merely to prove the mechanism.
 14. The default fail-safe outcome of uncertainty is preserve RAW and stop retirement.
 
+## 15A. Adversarial audit closure — 2026-12-02
+
+The full P0-P11 plan was re-read adversarially against the current repository contracts/runtime. The audit identified and corrected these material gaps:
+
+1. **Cross-store atomicity — CRITICAL / FIXED.** MQTT durable capture is Mongo-backed while canonical P1/P2 state is PostgreSQL-backed; no distributed transaction exists. The plan now requires capture-side transactional projection work plus idempotent PostgreSQL delivery/retry.
+2. **T0 lifetime bootstrap order — CRITICAL / FIXED.** P2 Energy previously depended on a P1 baseline reconstructed later. M4/M5 are reordered and `BASELINE_PENDING` preserves post-T0 deltas without publishing silent zero.
+3. **Field cadence vs 120 s gap — CRITICAL / FIXED.** The current field contract states nominal 5-minute BFDB cadence; legacy 120 s cannot certify that profile. Cadence+jitter versus integration-gap is now an ACTIVE blocker.
+4. **SOURCE CAPTURE vs CANONICAL RAW — CRITICAL / FIXED.** Timescale canonical history, Mongo original-envelope capture and `industrial_observations` are distinct. Required full-envelope COLD must archive the actual capture before its independent TTL expires.
+5. **Missing interval represented as numeric zero — HIGH / FIXED.** Gap/invalid/boundary intervals now have no accepted delta; only a valid interval may legitimately have numeric `0 kWh`.
+6. **Energy identity/hardware replacement — HIGH / FIXED.** Energy identity represents commissioned electrical-service continuity. Source/asset replacement does not silently reset or inherit lifetime; continuity transfer is explicit.
+7. **Generic parent lifetime/topology move — HIGH / FIXED.** Parent period Energy uses temporally attributed deltas; arbitrary parent lifetime is not the sum of today's child lifetimes. QDF circuit-00 remains a narrow wire-compatibility contract.
+8. **Timescale refresh holes — HIGH / FIXED.** Refresh safety is exact-range based. A rolling refresh frontier cannot cross non-contiguous dropped RAW holes.
+9. **Archive VERIFIED vs COMMITTED — MEDIUM / FIXED.** REQUIRED archive is satisfied only after verification plus durable final manifest/catalog commit.
+10. **Permanent-history sizing horizon — MEDIUM / FIXED.** P10 horizon is a sizing/procurement horizon, never an implicit deletion date.
+
+Two intentionally unresolved external/deployment gates remain and MUST NOT be guessed:
+
+- **P9/B-17:** approved customer workbook versus runtime/docs datatype reconciliation for the three v1.3 status points.
+- **P10/E-16/K-***: deployment measurements for production cadence/jitter, bytes/day, WAL/reserves and final LOW/HIGH/EMERGENCY thresholds.
+
+These are explicit release/activation gates rather than internal architectural contradictions. After the corrections above, no known P0-P11 rule authorizes silent Energy reset, double integration, lost acknowledged MQTT projection, CANONICAL RAW retirement without replacement, or unreviewed Modbus wire drift.
+
 ## 16. Delivery sequence
 
 Implementation must follow this order:
 
-1. freeze semantic contracts;
-2. add canonical lifetime/delta model;
-3. separate durable current state;
-4. add hourly/daily/monthly rollups;
-5. add historical query router;
-6. run non-destructive backfill;
-7. reconcile old/new history;
-8. add Storage Guardian in OBSERVE mode;
-9. add archive/manifest verification;
-10. run Guardian DRY-RUN under simulated pressure;
-11. validate Modbus/Metasys and all UI hierarchy consumers;
-12. only then enable destructive ACTIVE mode.
+1. freeze semantic contracts and source cadence/authority profiles;
+2. add durable SOURCE CAPTURE -> canonical projection outbox/cursor where cross-store delivery applies;
+3. add canonical lifetime/delta model including baseline-pending migration state;
+4. separate durable Current State;
+5. add hourly/daily/monthly rollups;
+6. add Historical Query Router;
+7. run non-destructive backfill and T0 baseline reconciliation;
+8. reconcile old/new history and drain canonical projection backlog;
+9. add Storage Guardian in OBSERVE mode;
+10. add archive/manifest verification including SOURCE CAPTURE policy where required;
+11. run Guardian DRY_RUN under simulated pressure;
+12. validate Modbus/Metasys and all UI hierarchy consumers;
+13. only then enable destructive ACTIVE mode.
 
 ## 17. Branch and merge policy
 
@@ -6589,10 +6632,17 @@ No code, schema, Timescale policy or Modbus change is authorized by this plannin
 ## 18. Core invariants
 
 1. One accepted electrical interval contributes to lifetime at most once.
-2. RAW may be sacrificed; CURRENT, LIFETIME and permanent rollups may not.
-3. Storage pressure must never make the operating system/PostgreSQL run out of working space by design.
-4. Historical resolution may decrease; historical electrical knowledge must remain queryable.
-5. Missing data is not zero.
-6. Current topology does not rewrite historical topology.
-7. Modbus/Metasys never becomes the canonical persistence source.
-8. No data is destroyed until another verified representation of that period exists.
+2. An acknowledged profiled MQTT capture cannot disappear between SOURCE CAPTURE and canonical P1/P2 projection; pending work is durable and replayable.
+3. CANONICAL RAW may be sacrificed only after replacement gates pass; CURRENT, LIFETIME and permanent rollups may not be sacrificed by P6.
+4. SOURCE CAPTURE has a distinct retention/archive contract; Timescale Guardian does not pretend to govern Mongo TTL.
+5. Storage pressure must never make the operating system/PostgreSQL run out of working space by design.
+6. Historical resolution may decrease; historical electrical knowledge must remain queryable.
+7. Missing/unaccepted interval data is not numeric zero.
+8. Current topology does not rewrite historical topology.
+9. Generic parent lifetime is not the sum of today's child lifetimes when membership can change.
+10. Modbus/Metasys never becomes the canonical persistence source.
+11. No Guardian-managed CANONICAL RAW is destroyed until another verified permanent representation of that period exists.
+12. REQUIRED archive is satisfied only by COMMITTED catalog state after object readback verification.
+13. FROZEN/RAW_DROPPED ranges are excluded from later destructive refresh.
+14. Production Energy integration gap must be certified against actual source cadence/jitter.
+15. P6 ACTIVE remains fail-closed whenever projection, lifecycle, archive, capacity or wire-compatibility evidence is uncertain.

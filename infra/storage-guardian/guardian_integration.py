@@ -166,8 +166,8 @@ class GuardianGoldenPathTests(unittest.TestCase):
             db.execute(
                 """INSERT INTO telemetry_current_state (
                      target_id, target_type, source_identity, binding_id,
-                     received_at, sample, metric_timestamps
-                   ) VALUES (%s,'DEVICE',%s,%s,%s,%s,'{}'::jsonb)""",
+                     received_at, sample
+                   ) VALUES (%s,'DEVICE',%s,%s,%s,%s)""",
                 (
                     self.device,
                     self.source,

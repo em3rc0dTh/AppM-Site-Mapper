@@ -23,7 +23,10 @@ class MigrationTests(unittest.TestCase):
         self.device = "device-" + suffix
         self.breaker = "breaker-" + suffix
         self.binding = "binding-" + suffix
-        self.t0 = (datetime.now(timezone.utc) - timedelta(days=2)).replace(microsecond=0)
+        # Align T0 for tests that certify a complete pre-T0 UTC hour.
+        self.t0 = (datetime.now(timezone.utc) - timedelta(days=2)).replace(
+            minute=0, second=0, microsecond=0
+        )
         self.run_id = None
 
     def tearDown(self):

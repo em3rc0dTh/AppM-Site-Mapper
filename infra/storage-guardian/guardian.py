@@ -207,6 +207,66 @@ def _projection_backlog():
         client.close()
 
 
+def _lifecycle_audit(storage_domain):
+    base = os.getenv("TELEMETRY_STORE_URL", "").rstrip("/")
+    token = os.getenv("TELEMETRY_STORE_TOKEN", "").strip()
+    if not base or not token:
+        raise GuardianBlocked("P8_AUDIT_ENDPOINT_UNAVAILABLE")
+    payload = json.dumps({"storageDomain": storage_domain}).encode()
+    request = Request(
+        f"{base}/lifecycle/audit",
+        data=payload,
+        method="POST",
+        headers={
+            "authorization": f"Bearer {token}",
+            "content-type": "application/json",
+        },
+    )
+    try:
+        with urlopen(request, timeout=8) as response:
+            body = json.loads(response.read().decode())
+            if response.status != 200:
+                raise GuardianBlocked("P8_AUDIT_FAILED")
+    except Exception as error:
+        if isinstance(error, GuardianBlocked):
+            raise
+        raise GuardianBlocked(f"P8_AUDIT_UNAVAILABLE:{error}") from error
+    if body.get("status") != "HEALTHY":
+        raise GuardianBlocked("P8_LIFECYCLE_SAFETY_NOT_HEALTHY")
+    return body
+
+
+def _p8_ready(conn, dataset, start, end):
+    row = conn.execute(
+        """
+        SELECT r.lifecycle_range_id, r.policy_fingerprint, r.refresh_strategy,
+          s.status, s.policy_fingerprint
+        FROM telemetry_lifecycle_ranges r
+        LEFT JOIN telemetry_lifecycle_safety s
+          ON s.storage_domain = %s
+        WHERE r.dataset=%s
+          AND r.range_start=%s
+          AND r.range_end=%s
+          AND r.state='RAW_RETIREMENT_READY'
+        ORDER BY r.revision DESC
+        LIMIT 1
+        """,
+        (
+            os.getenv("GUARDIAN_STORAGE_DOMAIN", "timescale-primary").strip(),
+            dataset,
+            start,
+            end,
+        ),
+    ).fetchone()
+    if not row:
+        return False, None, "P8_RANGE_NOT_RETIREMENT_READY"
+    if row[2] != "IMMUTABLE_P3_TABLES_NO_CAGG_REFRESH":
+        return False, str(row[0]), "P8_REFRESH_EXCLUSION_NOT_CERTIFIED"
+    if row[3] != "HEALTHY" or row[4] != row[1]:
+        return False, str(row[0]), "P8_POLICY_FINGERPRINT_NOT_HEALTHY"
+    return True, str(row[0]), None
+
+
 def _migration_ready(conn):
     run = conn.execute(
         """
@@ -531,6 +591,11 @@ def _eligible(
     if not _p3_frozen(conn, start, end):
         reasons.append("P3_HOURLY_NOT_FROZEN")
 
+    p8_ok, lifecycle_id, p8_reason = _p8_ready(conn, dataset, start, end)
+    if not p8_ok:
+        reasons.append(p8_reason)
+    evidence["lifecycleRangeId"] = lifecycle_id
+
     if backlog != 0:
         reasons.append("CANONICAL_PROJECTION_BACKLOG")
 
@@ -647,6 +712,106 @@ def _update_runtime(conn, storage_domain, requested_mode, effective_mode, pressu
     )
 
 
+def _mark_raw_dropped(conn, chunk, evidence, actor="storage-guardian"):
+    lifecycle_id = evidence.get("lifecycleRangeId")
+    if not lifecycle_id:
+        raise GuardianBlocked("P8_LIFECYCLE_RANGE_MISSING")
+    row = conn.execute(
+        """
+        SELECT state, rollup_revision, raw_watermark,
+          verification_ref, policy_fingerprint, archive_id
+        FROM telemetry_lifecycle_ranges
+        WHERE lifecycle_range_id=%s
+          AND dataset=%s
+          AND range_start=%s
+          AND range_end=%s
+        FOR UPDATE
+        """,
+        (
+            lifecycle_id,
+            chunk["dataset"],
+            chunk["rangeStart"],
+            chunk["rangeEnd"],
+        ),
+    ).fetchone()
+    if not row or row[0] != "RAW_RETIREMENT_READY":
+        raise GuardianBlocked("P8_LIFECYCLE_NOT_READY_AT_DROP_COMMIT")
+    if _chunk_exists(conn, chunk):
+        raise GuardianBlocked("P8_CANNOT_MARK_DROPPED_WHILE_CHUNK_EXISTS")
+
+    conn.execute(
+        """
+        UPDATE telemetry_lifecycle_ranges
+        SET state='RAW_DROPPED', raw_dropped_at=NOW(), updated_at=NOW()
+        WHERE lifecycle_range_id=%s
+        """,
+        (lifecycle_id,),
+    )
+    conn.execute(
+        """
+        INSERT INTO telemetry_lifecycle_events (
+          lifecycle_event_id, lifecycle_range_id, dataset,
+          range_start, range_end, previous_state, new_state,
+          rollup_revision, raw_watermark, verification_ref,
+          policy_fingerprint, archive_id, actor, reason
+        ) VALUES (
+          %s,%s,%s,%s,%s,'RAW_RETIREMENT_READY','RAW_DROPPED',
+          %s,%s,%s,%s,%s,%s,%s
+        )
+        """,
+        (
+            uuid.uuid4(),
+            lifecycle_id,
+            chunk["dataset"],
+            chunk["rangeStart"],
+            chunk["rangeEnd"],
+            row[1],
+            Jsonb(row[2] or {}),
+            Jsonb(row[3] or {}),
+            row[4],
+            row[5],
+            actor,
+            "P6 verified physical chunk retirement",
+        ),
+    )
+
+    bounds = conn.execute(
+        """
+        SELECT min(range_start), max(range_end)
+        FROM timescaledb_information.chunks
+        WHERE hypertable_schema='public' AND hypertable_name=%s
+        """,
+        (chunk["dataset"],),
+    ).fetchone()
+    conn.execute(
+        """
+        INSERT INTO telemetry_dataset_watermark (
+          dataset, resolution, available_from, available_to,
+          metadata, updated_at
+        ) VALUES (%s,'RAW',%s,%s,%s,NOW())
+        ON CONFLICT (dataset, resolution)
+        DO UPDATE SET
+          available_from=EXCLUDED.available_from,
+          available_to=EXCLUDED.available_to,
+          metadata=telemetry_dataset_watermark.metadata || EXCLUDED.metadata,
+          updated_at=NOW()
+        """,
+        (
+            chunk["dataset"],
+            bounds[0],
+            bounds[1],
+            Jsonb(
+                {
+                    "lastRetiredChunk": (
+                        f"{chunk['chunkSchema']}.{chunk['chunkName']}"
+                    ),
+                    "lastRetiredAt": utcnow().isoformat(),
+                }
+            ),
+        ),
+    )
+
+
 def _drop_exact_chunk(conn, chunk):
     rows = conn.execute(
         """
@@ -739,6 +904,11 @@ def cycle():
                     )
                 return {"cycleId": str(cycle_id), "pressure": "UNCONFIGURED"}
 
+            if before["totalBytes"] != profile["filesystemCapacityBytes"]:
+                raise GuardianBlocked("CAPACITY_PROFILE_FILESYSTEM_CHANGED")
+
+            _lifecycle_audit(storage_domain)
+
             authorization = load_authorization(
                 conn, storage_domain, profile["capacityProfileId"]
             )
@@ -755,10 +925,10 @@ def cycle():
             now = utcnow()
 
             blocked_frontier = set()
-            exact_range_exclusion = bool(
-                authorization
-                and authorization["evidence"].get("exactRangeRefreshExclusion") is True
-            )
+            # v1 intentionally keeps one contiguous RAW retirement frontier.
+            # P8 protects rollups by exact range, but P4 RAW availability uses a
+            # monotonic watermark and therefore does not represent internal holes.
+            exact_range_exclusion = False
             for chunk in chunks:
                 ok, reasons, evidence = _eligible(
                     conn,
@@ -1005,6 +1175,7 @@ def cycle():
                         int(next_snapshot["availableBytes"]) - int(after["availableBytes"]),
                     )
                     with conn.transaction():
+                        _mark_raw_dropped(conn, candidate, evidence)
                         conn.execute(
                             """
                             UPDATE telemetry_retirement_actions

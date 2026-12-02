@@ -883,6 +883,44 @@ def cycle():
 
         try:
             _reconcile_unfinished_intents(conn)
+            manual = conn.execute(
+                """
+                SELECT manual_pause, paused_reason
+                FROM telemetry_guardian_runtime_state
+                WHERE storage_domain=%s
+                """,
+                (storage_domain,),
+            ).fetchone()
+            if manual and manual[0]:
+                snapshot = filesystem_snapshot(storage_path)
+                cycle_id = _insert_cycle(
+                    conn,
+                    storage_domain,
+                    requested_mode,
+                    "PAUSED",
+                    snapshot,
+                    _db_bytes(conn),
+                )
+                _finish_cycle(
+                    conn,
+                    cycle_id,
+                    "PAUSED",
+                    snapshot,
+                    0,
+                    0,
+                    None,
+                    0,
+                    0,
+                    manual[1] or "MANUAL_PAUSE",
+                )
+                conn.commit()
+                return {
+                    "cycleId": str(cycle_id),
+                    "mode": "OBSERVE",
+                    "pressure": "PAUSED",
+                    "blockedReason": manual[1] or "MANUAL_PAUSE",
+                }
+
             try:
                 observe_if_due(dsn, storage_path, storage_domain)
             except CapacityError as error:

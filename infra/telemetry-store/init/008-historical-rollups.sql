@@ -5,6 +5,8 @@ ALTER TABLE telemetry_energy_events
   ADD COLUMN IF NOT EXISTS interval_start_power_w DOUBLE PRECISION,
   ADD COLUMN IF NOT EXISTS lifetime_before_kwh DOUBLE PRECISION,
   ADD COLUMN IF NOT EXISTS lifetime_after_kwh DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS epoch_id TEXT,
+  ADD COLUMN IF NOT EXISTS authority_version TEXT,
   ADD COLUMN IF NOT EXISTS provenance JSONB;
 
 CREATE TABLE IF NOT EXISTS telemetry_rollup_hourly (

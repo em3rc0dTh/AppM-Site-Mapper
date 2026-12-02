@@ -68,11 +68,11 @@ class EntityHistoryQueryTests(unittest.TestCase):
     def test_all_history_windows_use_a_single_bucket_expression(self):
         for window, (range_interval, bucket_interval) in self.app.WINDOWS.items():
             with self.subTest(window=window):
-                result = self.app.query_entity_history("equipment-01", "EQUIPMENT", window)
+                result = self.app.query_entity_history("device-01", "DEVICE", window)
                 self.assertEqual(result, [{"sourceIdentity": "EMU-BFDB-03"}])
                 self.assertEqual(len(self.connection.executed), 1)
                 sql, params = self.connection.executed.pop()
-                self.assertEqual(params, (bucket_interval, "equipment-01", "EQUIPMENT", range_interval))
+                self.assertEqual(params, (bucket_interval, "device-01", "DEVICE", range_interval))
                 self.assertEqual(sql.count("%s"), 4)
                 self.assertEqual(sql.count("time_bucket("), 1)
                 self.assertIn("time_bucket(%s::interval, received_at) AS bucket", sql)
@@ -84,14 +84,82 @@ class EntityHistoryQueryTests(unittest.TestCase):
                 self.assertIn(") recent ORDER BY received_at ASC", sql)
 
 
-    def test_latest_entity_query_reads_p2_current_state_without_raw_scan(self):
+    def test_latest_entity_query_reads_p2_only_after_read_primary_cutover(self):
+        self.connection.fetchone_results[:] = [("NEW_READ_PRIMARY",)]
         self.app.query_latest_entity_samples(["feed-A", "feed-B"], "ACCESS_PORT")
+        self.assertEqual(len(self.connection.executed), 2)
+        mode_sql, _ = self.connection.executed[0]
         sql, params = self.connection.executed[-1]
+        self.assertIn("FROM telemetry_migration_runs", mode_sql)
         self.assertEqual(params, ("ACCESS_PORT", ["feed-A", "feed-B"]))
         self.assertIn("FROM telemetry_current_state", sql)
         self.assertIn("target_id = ANY(%s)", sql)
         self.assertNotIn("telemetry_entity_samples", sql)
         self.assertNotIn("NOW() - INTERVAL", sql)
+
+    def test_latest_entity_query_keeps_legacy_recovery_before_cutover(self):
+        self.app.query_latest_entity_samples(["feed-A"], "ACCESS_PORT")
+        self.assertEqual(len(self.connection.executed), 2)
+        mode_sql, _ = self.connection.executed[0]
+        sql, params = self.connection.executed[-1]
+        self.assertIn("FROM telemetry_migration_runs", mode_sql)
+        self.assertEqual(params, ("ACCESS_PORT", ["feed-A"]))
+        self.assertIn("FROM telemetry_entity_samples", sql)
+        self.assertIn("NOW() - INTERVAL '7 days'", sql)
+        self.assertNotIn("FROM telemetry_current_state", sql)
+
+    def test_equipment_history_uses_p4_only_after_cutover(self):
+        self.connection.fetchone_results[:] = [("RETENTION_ELIGIBLE",)]
+        canonical = {
+            "points": [
+                {
+                    "bucketStart": "2026-12-01T10:00:00+00:00",
+                    "bucketEnd": "2026-12-01T11:00:00+00:00",
+                    "provenance": {"sourceIdentity": "EMU-BFDB-03"},
+                    "voltage": {"avgValue": 53.1},
+                    "current": {"avgValue": 8.2},
+                    "power": {"avgValue": 435.42},
+                    "energy": {"energyDeltaKwh": 0.43542},
+                }
+            ]
+        }
+        with patch.object(self.app, "query_canonical_history", return_value=canonical) as query:
+            result = self.app.query_entity_history("breaker-01", "EQUIPMENT", "24h")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["reported"]["energyDeltaKwh"]["value"], 0.43542)
+        self.assertNotIn("energyKwh", result[0]["reported"])
+        query.assert_called_once()
+        self.assertIn("FROM telemetry_migration_runs", self.connection.executed[0][0])
+
+    def test_bdfb_history_uses_p4_compatibility_projection_after_cutover(self):
+        self.connection.fetchone_results[:] = [("NEW_READ_PRIMARY",)]
+        with patch.object(
+            self.app,
+            "_resolve_energy_identities",
+            return_value={"0_1_1": "breaker-01", "0_1_2": "breaker-02"},
+        ), patch.object(
+            self.app,
+            "query_history_legacy_aggregate",
+            return_value=[
+                {
+                    "observedAt": "2026-12-01T10:00:00+00:00",
+                    "voltageV": 53.0,
+                    "currentA": 8.0,
+                    "powerW": 424.0,
+                    "energyKwh": 0.2,
+                    "activeBreakers": 2,
+                }
+            ],
+        ) as query:
+            result = self.app.query_history(
+                "EMU-BFDB-03",
+                "24h",
+                ["0_1_1", "0_1_2"],
+            )
+        self.assertEqual(result[0]["energyKwh"], 0.2)
+        self.assertEqual(result[0]["activeBreakers"], 2)
+        query.assert_called_once()
+        self.assertIn("FROM telemetry_migration_runs", self.connection.executed[0][0])
 
 
     def test_snmp_series_queries_raw_paired_current_voltage_and_bounded_energy(self):

@@ -163,6 +163,8 @@ def insert_samples(payload):
     with psycopg.connect(DSN, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.executemany(sql, rows)
+        record_watermark(conn, min(row[0] for row in rows))
+        record_watermark(conn, max(row[0] for row in rows))
 
     return len(rows)
 

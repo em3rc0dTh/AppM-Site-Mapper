@@ -477,8 +477,9 @@ def project_energy(
           integration_at, observed_at, received_at, power_w,
           energy_delta_kwh, disposition, calibration_version,
           interval_start_at, interval_start_power_w,
-          lifetime_before_kwh, lifetime_after_kwh, provenance
-        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+          lifetime_before_kwh, lifetime_after_kwh,
+          epoch_id, authority_version, provenance
+        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         """,
         (
             energy_identity_id,
@@ -496,6 +497,8 @@ def project_energy(
             interval_start_power_w,
             lifetime_before,
             lifetime,
+            row[1],
+            row[2],
             Jsonb(provenance or {}),
         ),
     )

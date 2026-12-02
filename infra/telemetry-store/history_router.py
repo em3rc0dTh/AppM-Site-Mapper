@@ -635,13 +635,16 @@ def query_history_legacy_aggregate(
 
                 energy = point.get("energy") or {}
                 delta = energy.get("energyDeltaKwh")
-                if isinstance(delta, (int, float)) and math.isfinite(delta):
+                point_energy_present = (
+                    isinstance(delta, (int, float)) and math.isfinite(delta)
+                )
+                if point_energy_present:
                     item["energyDeltaKwh"] += float(delta)
                     item["energyPresent"] = True
 
                 if (
                     int(point.get("observationCount") or 0) > 0
-                    or item["energyPresent"]
+                    or point_energy_present
                 ):
                     item["active"].add(identity)
 

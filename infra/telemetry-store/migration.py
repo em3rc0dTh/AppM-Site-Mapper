@@ -11,7 +11,7 @@ from canonical import (
     legacy_energy_baseline_before,
     upsert_current_state,
 )
-from rollups import advance_lifecycle, materialize_coarse, materialize_hourly
+from rollups import advance_lifecycle, floor_hour, materialize_coarse, materialize_hourly
 
 
 UTC = timezone.utc
@@ -709,7 +709,7 @@ def reconstruct_legacy_intervals(dsn, run_id, max_gap_seconds):
                             "observedAt": observed_at.isoformat(),
                             "powerW": transition["power"],
                             "calibrationVersion": calibration,
-                            "authorityVersion": "LEGACY_BFDB_VI_120S_V1",
+                            "authorityVersion": f"LEGACY_BFDB_VI_GAP_{max_gap_seconds}S_V1",
                         },
                         sort_keys=True,
                         separators=(",", ":"),
@@ -733,7 +733,7 @@ def reconstruct_legacy_intervals(dsn, run_id, max_gap_seconds):
                         before,
                         after,
                         "LEGACY-EPOCH-0001" if lifetime_valid else "LEGACY-EPOCH-UNKNOWN",
-                        "LEGACY_BFDB_VI_120S_V1",
+                        f"LEGACY_BFDB_VI_GAP_{max_gap_seconds}S_V1",
                         Jsonb(
                             {
                                 "deviceId": device_id,
@@ -924,6 +924,10 @@ def backfill_hourly(dsn, run_id, start, end, chunk_hours=24):
             raise MigrationConflict("MIGRATION_NOT_RUNNING")
         if end > run["t0"]:
             end = run["t0"]
+        # Only complete UTC hourly buckets can become permanent/verified history.
+        # The partial hour containing T0 remains OPEN/native and is finalized
+        # by the normal rollup path after that hour closes.
+        end = min(end, floor_hour(run["t0"]))
 
     cursor = start.replace(minute=0, second=0, microsecond=0)
     written = 0

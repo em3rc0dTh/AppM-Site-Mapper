@@ -25,6 +25,15 @@ class GuardianControlTests(unittest.TestCase):
                 "DELETE FROM telemetry_retention_holds WHERE actor='ci-control'"
             )
             db.execute(
+                """DELETE FROM telemetry_retirement_actions
+                   WHERE cycle_id IN (
+                     SELECT cycle_id
+                     FROM telemetry_guardian_cycles
+                     WHERE storage_domain=%s
+                   )""",
+                (DOMAIN,),
+            )
+            db.execute(
                 "DELETE FROM telemetry_guardian_cycles WHERE storage_domain=%s",
                 (DOMAIN,),
             )

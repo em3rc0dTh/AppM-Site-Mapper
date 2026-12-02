@@ -203,7 +203,7 @@ def source_chunks(conn, dataset, start, end):
         """
         SELECT chunk_schema, chunk_name, range_start, range_end,
           pg_total_relation_size(
-            format('%I.%I', chunk_schema, chunk_name)::regclass
+            (quote_ident(chunk_schema) || '.' || quote_ident(chunk_name))::regclass
           )
         FROM timescaledb_information.chunks
         WHERE hypertable_schema = 'public'

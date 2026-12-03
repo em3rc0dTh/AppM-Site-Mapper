@@ -4,7 +4,6 @@ import { useMemo, useState, type ReactNode } from 'react';
 
 import { EquipmentTelemetryInspector } from '@/components/telemetry/equipment-telemetry-inspector';
 import { CompositionHistoryCharts } from './composition-history-charts';
-import { SnmpFeedLoadPanel } from '@/components/power/snmp-feed-load-panel';
 import { useTelemetryStream } from '@/components/telemetry/use-bdfb-telemetry';
 import { projectCompositionTelemetry } from '@/modules/telemetry/application/composition-telemetry-summary';
 import {
@@ -51,7 +50,6 @@ export function EquipmentFocusInspector({
 }: Props) {
   const t = useTranslations('equipment.inspector');
   const [tab, setTab] = useState<Tab>(mode === 'maintenance' ? 'ports' : 'overview');
-  const [snmpExpanded, setSnmpExpanded] = useState(false);
   const { samples, now, hasSnapshot } = useTelemetryStream(canReadTelemetry);
   const equipmentById = useMemo(
     () => new Map(familyEquipment.map((item) => [item.id, item])),
@@ -252,25 +250,6 @@ export function EquipmentFocusInspector({
         {activeTab === 'settings' && settings}
       </div>
 
-      {mode === 'maintenance' && equipment.equipmentType === 'CHASSIS' && canReadTelemetry && (
-        <div className="ec-snmp-source">
-          <p className="ec-inspector-note">{t('snmpSeparation')}</p>
-          <button
-            type="button"
-            aria-expanded={snmpExpanded}
-            onClick={() => setSnmpExpanded((value) => !value)}
-          >
-            {snmpExpanded ? t('hideSnmp') : t('showSnmp')}
-          </button>
-          {snmpExpanded && (
-            <SnmpFeedLoadPanel
-              deviceId={equipment.deviceId}
-              chassisId={equipment.id}
-              view="summary"
-            />
-          )}
-        </div>
-      )}
     </section>
   );
 }

@@ -33,7 +33,7 @@ function sample(
 }
 
 describe('canonical BDFB descendant LIVE telemetry', () => {
-  it('averages the three commissioned descendants and sums their powers once', () => {
+  it('averages V/I/P and sums commissioned descendant energy counters once', () => {
     const a = sample('cb-01', '0_1_1', 12.23, 13.81, 168.86, 0.3888);
     const b = sample('psu-0', '0_1_2', 12.23, 5.99, 73.22, 0.4081);
     const c = sample('psu-1', '0_1_3', 12.25, 4.15, 50.83, 0.3628);
@@ -49,7 +49,7 @@ describe('canonical BDFB descendant LIVE telemetry', () => {
     expect(output.averageCurrentA).toBeCloseTo((13.81 + 5.99 + 4.15) / 3);
     expect(output.averagePowerW).toBeCloseTo(292.91 / 3);
     expect(output.totalPowerW).toBeCloseTo(292.91);
-    expect(output.averageEnergyKwh).toBeCloseTo((0.3888 + 0.4081 + 0.3628) / 3);
+    expect(output.totalEnergyKwh).toBeCloseTo(0.3888 + 0.4081 + 0.3628);
     expect(output.powerReportingEquipment).toBe(3);
     expect(output.latestReceivedAt).toBe(at);
   });
@@ -107,7 +107,7 @@ describe('canonical BDFB descendant LIVE telemetry', () => {
     expect(output.averageVoltageV).toBe(12.53);
     expect(output.averageCurrentA).toBe(0);
     expect(output.totalPowerW).toBe(0);
-    expect(output.averageEnergyKwh).toBe(2.1);
+    expect(output.totalEnergyKwh).toBe(2.1);
   });
 
   it('preserves true zero power without labeling missing measurements as zero', () => {
@@ -116,5 +116,6 @@ describe('canonical BDFB descendant LIVE telemetry', () => {
     expect(output.reportingEquipment).toBe(1);
     expect(output.totalPowerW).toBe(0);
     expect(output.averageCurrentA).toBe(0);
+    expect(output.totalEnergyKwh).toBe(0);
   });
 });

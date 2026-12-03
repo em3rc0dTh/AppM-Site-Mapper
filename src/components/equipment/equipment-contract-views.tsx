@@ -10,7 +10,6 @@ import {
   type CompositionBreakerTelemetry,
 } from '@/modules/telemetry/domain/composition-breaker-telemetry';
 import { projectCompositionTelemetry } from '@/modules/telemetry/application/composition-telemetry-summary';
-import { SnmpCapacityStrip } from './snmp-capacity-strip';
 import { formatEquipmentReadingTime } from './equipment-reading-time';
 import { AlarmOccurrenceList } from '@/components/alarm/alarm-scope-summary';
 import { DetachedWorkbenchButton } from '@/components/workbench/detached-workbench-button';
@@ -597,9 +596,8 @@ export function EquipmentContractViews({
           </DetachedWorkbenchButton>
         </section>
       )}
-      {canReadTelemetry && ['CHASSIS', 'SHELF', 'SUB_SHELF', 'FRAME', 'PANEL'].includes(type) && (
-        <SnmpCapacityStrip root={root} byId={equipmentById} />
-      )}
+      {/* SNMP feed telemetry is authoritative at BDFB Device scope only.
+          Do not project shared input-shunt measurements into descendant Equipment. */}
       {summary.reporting > 0 && (
         <div className="ec-legend" aria-label={t('metrics')}>
           <span>

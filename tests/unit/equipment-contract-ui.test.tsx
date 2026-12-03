@@ -50,7 +50,7 @@ describe('Equipment Composition SCREEN 12', () => {
     [breakerC.id]: { status: 'STALE', voltageV: 13, currentA: 11, powerW: 143 },
   };
 
-  it('never includes empty slots, stale breakers or missing metrics in a mean', () => {
+  it('never includes empty slots, stale breakers or missing metrics in aggregation', () => {
     const summary = projectCompositionTelemetry(chassis, byId, readings);
     expect(summary.installed).toBe(3);
     expect(summary.bound).toBe(3);
@@ -59,7 +59,7 @@ describe('Equipment Composition SCREEN 12', () => {
     expect(summary.metrics.voltageV).toBe(13);
     expect(summary.metrics.currentA).toBe(10);
     expect(summary.metrics.powerW).toBe(95);
-    expect(summary.metrics.energyKwh).toBe(5);
+    expect(summary.metrics.energyKwh).toBe(10);
     expect(summary.metricCounts.currentA).toBe(1);
   });
 
@@ -128,7 +128,7 @@ describe('Equipment Composition SCREEN 12', () => {
     expect(markup).not.toContain('breakers reporting');
   });
 
-  it('averages panel means equally at frame level, never all leaves as a flat average', () => {
+  it('averages V/I/P by hierarchy while summing descendant energy counters', () => {
     const first = makeNode('Panel X', 'PANEL', [breakerA.id, breakerB.id]);
     const second = makeNode('Panel Y', 'PANEL', [breakerC.id]);
     const parent = makeNode('Frame X', 'FRAME', [first.id, second.id]);
@@ -136,12 +136,13 @@ describe('Equipment Composition SCREEN 12', () => {
       [first, second, parent, breakerA, breakerB, breakerC].map((n) => [n.id, n]),
     );
     const live = {
-      [breakerA.id]: { status: 'LIVE', voltageV: 10 },
-      [breakerB.id]: { status: 'LIVE', voltageV: 20 },
-      [breakerC.id]: { status: 'LIVE', voltageV: 90 },
+      [breakerA.id]: { status: 'LIVE', voltageV: 10, energyKwh: 4 },
+      [breakerB.id]: { status: 'LIVE', voltageV: 20, energyKwh: 6 },
+      [breakerC.id]: { status: 'LIVE', voltageV: 90, energyKwh: 9 },
     } as const;
     const result = projectCompositionTelemetry(parent, group, live);
     expect(result.metrics.voltageV).toBe(52.5);
+    expect(result.metrics.energyKwh).toBe(19);
     expect(result.reportingChildren).toBe(2);
     expect(result.installedChildren).toBe(2);
     expect(result.reporting).toBe(3);

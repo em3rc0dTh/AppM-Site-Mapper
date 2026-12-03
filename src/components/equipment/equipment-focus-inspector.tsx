@@ -249,7 +249,6 @@ export function EquipmentFocusInspector({
         {activeTab === 'ports' && ports}
         {activeTab === 'settings' && settings}
       </div>
-
     </section>
   );
 }

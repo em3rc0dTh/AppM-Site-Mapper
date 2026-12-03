@@ -10,8 +10,8 @@ export interface BdfbDescendantTelemetry {
   readonly averageVoltageV: number | null;
   readonly averageCurrentA: number | null;
   readonly averagePowerW: number | null;
-  /** Mean of individual cumulative counters; NOT energy consumed in a time window. */
-  readonly averageEnergyKwh: number | null;
+  /** Sum of individual cumulative breaker counters; NOT energy consumed in a time window. */
+  readonly totalEnergyKwh: number | null;
   /** Sum of current powers, not an average. Null when no current power exists. */
   readonly totalPowerW: number | null;
   readonly powerReportingEquipment: number;
@@ -29,6 +29,10 @@ const METRICS: readonly BdfbMetric[] = ['voltageV', 'currentA', 'powerW', 'energ
 
 function average(values: readonly number[]): number | null {
   return values.length ? values.reduce((total, value) => total + value, 0) / values.length : null;
+}
+
+function sum(values: readonly number[]): number | null {
+  return values.length ? values.reduce((total, value) => total + value, 0) : null;
 }
 
 /**
@@ -117,7 +121,7 @@ export function aggregateBdfbDescendantTelemetry(
     averageVoltageV: average(values('voltageV')),
     averageCurrentA: average(values('currentA')),
     averagePowerW: average(powers),
-    averageEnergyKwh: average(values('energyKwh')),
+    totalEnergyKwh: sum(values('energyKwh')),
     totalPowerW: powers.length ? powers.reduce((sum, value) => sum + value, 0) : null,
     powerReportingEquipment: powers.length,
     latestReceivedAt: latest.length ? new Date(Math.max(...latest)).toISOString() : null,

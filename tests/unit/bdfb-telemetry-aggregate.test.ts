@@ -54,7 +54,7 @@ function reading(
 }
 
 describe('BDFB telemetry aggregate', () => {
-  it('averages only physical breakers with live readings and counts null positional slots as empty', () => {
+  it('averages V/I/P, sums breaker energy and counts null positional slots as empty', () => {
     const aggregate = aggregateBdfbTelemetry(positions, [
       reading('breaker-1', 12, 2, 24, 1, '2026-09-30T22:48:00.000Z'),
       reading('breaker-3', 14, 4, 56, 3, '2026-09-30T22:48:02.000Z'),
@@ -67,11 +67,11 @@ describe('BDFB telemetry aggregate', () => {
     expect(aggregate.averageVoltageV).toBe(13);
     expect(aggregate.averageCurrentA).toBe(3);
     expect(aggregate.averagePowerW).toBe(40);
-    expect(aggregate.averageEnergyKwh).toBe(2);
+    expect(aggregate.totalEnergyKwh).toBe(4);
     expect(aggregate.latestReceivedAt).toBe('2026-09-30T22:48:02.000Z');
   });
 
-  it('returns no averages when breakers exist but no live readings are available', () => {
+  it('returns no aggregates when breakers exist but no live readings are available', () => {
     const aggregate = aggregateBdfbTelemetry(positions, []);
 
     expect(aggregate.activeBreakers).toBe(0);
@@ -80,6 +80,6 @@ describe('BDFB telemetry aggregate', () => {
     expect(aggregate.averageVoltageV).toBeUndefined();
     expect(aggregate.averageCurrentA).toBeUndefined();
     expect(aggregate.averagePowerW).toBeUndefined();
-    expect(aggregate.averageEnergyKwh).toBeUndefined();
+    expect(aggregate.totalEnergyKwh).toBeUndefined();
   });
 });

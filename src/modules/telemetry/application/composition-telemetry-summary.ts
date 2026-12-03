@@ -14,9 +14,9 @@ export interface CompositionTelemetrySummary {
   readonly installedChildren: number;
   /** Positional panel capacity or actual child count for other scopes. */
   readonly positions: number;
-  /** Mean of each reporting immediate child's own mean, per metric. */
+  /** Hierarchical means for V/I/P; cumulative sum for energy. */
   readonly metrics: Readonly<Partial<Record<CompositionMetricKey, number>>>;
-  /** Unique reporting leaf breakers per metric (not a denominator for the hierarchical mean). */
+  /** Unique reporting leaf breakers per metric. */
   readonly metricCounts: Readonly<Record<CompositionMetricKey, number>>;
 }
 
@@ -32,12 +32,15 @@ function zeroCounts(): Record<CompositionMetricKey, number> {
 }
 
 /**
- * Physical, level-by-level arithmetic means.
+ * Physical, level-by-level electrical aggregation.
  *
- * A panel averages LIVE breakers; a frame averages reporting panel means;
- * a shelf averages reporting frame means; a chassis averages reporting shelf means.
+ * Voltage, current and power keep the existing hierarchical arithmetic-mean contract:
+ * a panel averages LIVE breakers; a frame averages reporting panel means; a shelf
+ * averages reporting frame means; a chassis averages reporting shelf means.
+ * Energy is different: each non-breaker level sums the cumulative energy of its
+ * immediate children, so the root resolves to the sum of unique reporting breakers.
  * Empty physical positions, stale devices, incomplete metrics and duplicate
- * descendants do not contribute. No child mean is a sum or an input-feed load.
+ * descendants do not contribute.
  */
 export function projectCompositionTelemetry(
   root: EquipmentNode,
@@ -100,11 +103,12 @@ export function projectCompositionTelemetry(
     const metrics: Partial<Record<CompositionMetricKey, number>> = {};
     const metricCounts = zeroCounts();
     for (const key of COMPOSITION_METRICS) {
-      const directMeans = children
+      const directValues = children
         .map((child) => child.metrics[key])
         .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
-      if (directMeans.length) {
-        metrics[key] = directMeans.reduce((sum, value) => sum + value, 0) / directMeans.length;
+      if (directValues.length) {
+        const total = directValues.reduce((sum, value) => sum + value, 0);
+        metrics[key] = key === 'energyKwh' ? total : total / directValues.length;
       }
       metricCounts[key] = children.reduce((sum, child) => sum + child.metricCounts[key], 0);
     }

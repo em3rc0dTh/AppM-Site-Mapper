@@ -9,7 +9,7 @@ export interface BdfbTelemetryAggregate {
   readonly averageVoltageV?: number;
   readonly averageCurrentA?: number;
   readonly averagePowerW?: number;
-  readonly averageEnergyKwh?: number;
+  readonly totalEnergyKwh?: number;
   readonly latestReceivedAt?: string;
 }
 
@@ -52,7 +52,9 @@ export function aggregateBdfbTelemetry(
     ...(average(voltages) === undefined ? {} : { averageVoltageV: average(voltages)! }),
     ...(average(currents) === undefined ? {} : { averageCurrentA: average(currents)! }),
     ...(average(powers) === undefined ? {} : { averagePowerW: average(powers)! }),
-    ...(average(energies) === undefined ? {} : { averageEnergyKwh: average(energies)! }),
+    ...(energies.length === 0
+      ? {}
+      : { totalEnergyKwh: energies.reduce((sum, value) => sum + value, 0) }),
     ...(latestReceivedAt ? { latestReceivedAt } : {}),
   };
 }

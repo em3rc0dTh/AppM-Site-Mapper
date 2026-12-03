@@ -123,7 +123,7 @@ export function HomeLiveOverview({
                 {t('power')} <b>{format(bdfb.averagePowerW, 'W')}</b>
               </span>
               <span>
-                {t('energyCounter')} <b>{format(bdfb.averageEnergyKwh, 'kWh', 4)}</b>
+                {t('energyCounter')} <b>{format(bdfb.totalEnergyKwh, 'kWh', 4)}</b>
               </span>
               <span>
                 {t('totalPower')}{' '}

@@ -3,6 +3,7 @@ import type { TopologyRepository } from '@/modules/topology/application/topology
 import type { DeviceNode, EquipmentNode, TopologyNode } from '@/modules/topology/domain/entities';
 import { nowIso } from '@/shared/domain/entity';
 import { failure, success, type Result } from '@/shared/domain/result';
+import { isChassisPinTarget } from '@/modules/workspace/domain/pinning';
 
 export type InventoryItem = DeviceNode | EquipmentNode;
 export type InventoryError =
@@ -11,7 +12,8 @@ export type InventoryError =
   | 'RACK_NOT_FOUND'
   | 'NOT_A_CONTAINER_RACK'
   | 'ITEM_NOT_FOUND'
-  | 'NOT_INVENTORY_ITEM';
+  | 'NOT_INVENTORY_ITEM'
+  | 'PIN_TARGET_NOT_ALLOWED';
 
 export class InventoryService {
   constructor(private readonly repository: TopologyRepository) {}
@@ -66,6 +68,7 @@ export class InventoryService {
     if (node.kind !== 'DEVICE' && node.kind !== 'EQUIPMENT') {
       return failure('NOT_INVENTORY_ITEM');
     }
+    if (!isChassisPinTarget(node)) return failure('PIN_TARGET_NOT_ALLOWED');
 
     const updated: InventoryItem = { ...node, pinned, updatedAt: nowIso() };
     if (!this.repository.commitLayout) return failure('ATOMIC_LAYOUT_STORAGE_REQUIRED');

@@ -24,7 +24,6 @@ import {
   TopologyVisualStage,
   type VisualStageChild,
 } from '@/components/topology/topology-visual-stage';
-import { PinButton } from '@/components/workspace/pin-button';
 import { requirePermission } from '@/modules/identity/application/current-session';
 import { BdfbProjectionService } from '@/modules/power/application/bdfb-projection-service';
 import { resolvePowerEndpoint } from '@/modules/power/domain/endpoint-validation';
@@ -465,9 +464,6 @@ export default async function TopologyNodePage({
                   <Link className="telxius-primary-action" href={blueprintLink ?? selfHref}>
                     {t('addCluster')}
                   </Link>
-                )}
-                {node.kind === 'DEVICE' && canWrite && (
-                  <PinButton id={node.id} initialPinned={node.pinned} />
                 )}
                 {!['SITE', 'STRUCTURE', 'ROOM_SUBSTRUCTURE'].includes(node.kind) && (
                   <InspectButton entity={topologyInspector(node)} />

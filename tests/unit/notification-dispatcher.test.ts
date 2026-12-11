@@ -93,6 +93,7 @@ describe('notification dispatcher', () => {
       { status: 'temporary_failure', error: { code: 'TEMP', message: 'temporary' } },
       { status: 'delivered' },
     ]);
+    const clock = new Date('2026-12-11T15:00:00.000Z');
     const dispatcher = new NotificationDispatcher(
       repository,
       new Map([
@@ -100,16 +101,17 @@ describe('notification dispatcher', () => {
         ['retry', retry],
       ]),
       config(),
+      () => clock,
     );
 
     expect(await dispatcher.publishTransition(occurrence, transition)).toBe(2);
-    await dispatcher.processDue(new Date('2026-12-11T15:00:00.000Z'));
+    await dispatcher.processDue(clock);
 
     let items = await repository.listRecent();
     expect(items.find((item) => item.connectorId === 'ok')?.state).toBe('DELIVERED');
     expect(items.find((item) => item.connectorId === 'retry')?.state).toBe('RETRYING');
 
-    await dispatcher.processDue(new Date('2026-12-11T15:00:02.000Z'));
+    await dispatcher.processDue(new Date(clock.getTime() + 2_000));
     items = await repository.listRecent();
     expect(items.find((item) => item.connectorId === 'retry')?.state).toBe('DELIVERED');
     expect(ok.calls).toBe(1);

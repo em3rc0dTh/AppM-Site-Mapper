@@ -139,7 +139,6 @@ export function RackElevation({
                             label: item.kind === 'DEVICE' ? t('openDevice') : t('openEquipment'),
                             href: `/device/${item.id}`,
                           },
-                          { label: t('trace'), href: `/power?entity=${item.id}` },
                         ],
                       })
                     }
@@ -221,10 +220,7 @@ export function RackElevation({
                     onClick={() =>
                       setSelected({
                         ...topologyInspector(item),
-                        actions: [
-                          { label: t('open'), href: `/device/${item.id}` },
-                          { label: t('trace'), href: `/power?entity=${item.id}` },
-                        ],
+                        actions: [{ label: t('open'), href: `/device/${item.id}` }],
                       })
                     }
                   >

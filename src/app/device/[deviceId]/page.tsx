@@ -513,7 +513,7 @@ export default async function DevicePage({ params }: { params: Promise<{ deviceI
                     canReadTelemetry={canReadTelemetry}
                     overview={
                       <div className="front01-equipment-operation-overview">
-                        <ContextPin entityId={node.id} />
+                        {node.equipmentType === 'CHASSIS' ? <ContextPin entityId={node.id} /> : null}
                         <dl className="front01-equipment-quick-summary">
                           <div>
                             <dt>{t('type')}</dt>
@@ -988,7 +988,9 @@ export default async function DevicePage({ params }: { params: Promise<{ deviceI
                     canReadTelemetry={canReadTelemetry}
                     overview={
                       <>
-                        <ContextPin entityId={node.id} />
+                        {node.equipmentType === 'CHASSIS' ? (
+                          <ContextPin entityId={node.id} />
+                        ) : null}
                         <dl>
                           <dt>{t('identity')}</dt>
                           <dd>{node.name}</dd>
@@ -1301,7 +1303,6 @@ export default async function DevicePage({ params }: { params: Promise<{ deviceI
                 </div>
               </div>
 
-              <ContextPin entityId={node.id} />
               <AlarmScopeSummary entityId={node.id} scopeLabel={node.name} />
 
               <dl>

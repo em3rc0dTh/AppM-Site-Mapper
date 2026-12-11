@@ -121,7 +121,7 @@ export function BdfbChassis({
           <small>{t('hierarchyPath')}</small>
         </div>
         <div className="bdfb-chassis-status">
-          <ContextPin entityId={device.id} />
+          <ContextPin entityId={presentation.chassisId} />
           <Link className="bdfb-open-chassis" href={`/device/${presentation.chassisId}`}>
             {t('openChassis')}
           </Link>

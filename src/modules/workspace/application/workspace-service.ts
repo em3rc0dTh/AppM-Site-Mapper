@@ -4,6 +4,7 @@ import { BdfbProjectionService } from '@/modules/power/application/bdfb-projecti
 import type { TopologyRepository } from '@/modules/topology/application/topology-repository';
 import { TopologyService } from '@/modules/topology/application/topology-service';
 import type { DeviceNode, EquipmentNode, TopologyNode } from '@/modules/topology/domain/entities';
+import { isChassisPinTarget } from '@/modules/workspace/domain/pinning';
 
 export interface WorkspaceTreeNode {
   readonly id: string;
@@ -111,7 +112,7 @@ export class WorkspaceService {
     inventory: readonly InventoryNode[],
   ): Promise<readonly WorkspacePinnedItem[]> {
     const pinned = inventory
-      .filter((item) => item.pinned)
+      .filter((item): item is EquipmentNode => item.pinned && isChassisPinTarget(item))
       .sort((left, right) => left.name.localeCompare(right.name));
 
     return Promise.all(

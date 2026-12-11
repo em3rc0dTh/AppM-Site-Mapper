@@ -46,7 +46,14 @@ async function handlePATCH(request: Request, context: Context) {
   if (!result.ok) {
     return NextResponse.json(
       { error: result.error },
-      { status: result.error === 'LAYOUT_CONFLICT' ? 409 : 404 },
+      {
+        status:
+          result.error === 'LAYOUT_CONFLICT'
+            ? 409
+            : result.error === 'PIN_TARGET_NOT_ALLOWED'
+              ? 422
+              : 404,
+      },
     );
   }
 

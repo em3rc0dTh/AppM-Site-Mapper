@@ -7,6 +7,7 @@ import { isOperationallyVisible } from '@/modules/topology/application/equipment
 import { NextResponse } from 'next/server';
 import { requirePermission } from '@/modules/identity/application/current-session';
 import { isWorkspaceHref } from '@/modules/workspace/domain/context';
+import { isChassisPinTarget } from '@/modules/workspace/domain/pinning';
 import { readContext, writeContext } from '@/modules/workspace/infrastructure/context-repository';
 export async function GET() {
   const auth = await requirePermission('topology:read');
@@ -67,13 +68,10 @@ export async function PATCH(request: Request) {
   const { createTopologyRepository } =
     await import('@/modules/topology/infrastructure/topology-repository-factory');
   const node = await (await createTopologyRepository()).getById(body.entityId);
-  if (
-    !node ||
-    node.lifecycle !== 'ACTIVE' ||
-    !isOperationallyVisible(node) ||
-    !['CONTAINER_RACK', 'DEVICE', 'EQUIPMENT'].includes(node.kind)
-  )
+  if (!node || node.lifecycle !== 'ACTIVE' || !isOperationallyVisible(node))
     return NextResponse.json({ error: 'OBJECT_NOT_FOUND' }, { status: 404 });
+  if (body.pinned && !isChassisPinTarget(node))
+    return NextResponse.json({ error: 'PIN_TARGET_NOT_ALLOWED' }, { status: 422 });
   const current = await readContext(auth.value.id);
   const pins = current.pinned.filter((id) => id !== node.id);
   if (body.pinned) pins.push(node.id);

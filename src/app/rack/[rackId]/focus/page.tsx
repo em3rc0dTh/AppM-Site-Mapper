@@ -6,7 +6,6 @@ import { getTranslations } from 'next-intl/server';
 
 import { TelemetryLens } from '@/components/telemetry/telemetry-lens';
 import { TopologyContextTree } from '@/components/topology/context-tree';
-import { ContextPin } from '@/components/workspace/context-pin';
 import { requirePermission } from '@/modules/identity/application/current-session';
 import { createPowerRepository } from '@/modules/power/infrastructure/power-repository-factory';
 import { RackElevationService } from '@/modules/rack/application/rack-elevation-service';
@@ -152,7 +151,6 @@ export default async function RackFocus({ params }: { params: Promise<{ rackId: 
             <Link href={`/power?entity=${rackId}`}>{t('power')}</Link>
             {room ? <Link href={`/blueprint/${room.id}?rack=${rackId}`}>{t('locate')}</Link> : null}
           </div>
-          <ContextPin entityId={rackId} />
           <TelemetryLens
             label={view.value.rack.name}
             entityIds={[

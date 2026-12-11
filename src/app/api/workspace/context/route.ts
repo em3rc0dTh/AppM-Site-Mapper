@@ -68,8 +68,10 @@ export async function PATCH(request: Request) {
   const { createTopologyRepository } =
     await import('@/modules/topology/infrastructure/topology-repository-factory');
   const node = await (await createTopologyRepository()).getById(body.entityId);
-  if (!node || !isOperationallyVisible(node) || !isChassisPinTarget(node))
+  if (!node || node.lifecycle !== 'ACTIVE' || !isOperationallyVisible(node))
     return NextResponse.json({ error: 'OBJECT_NOT_FOUND' }, { status: 404 });
+  if (body.pinned && !isChassisPinTarget(node))
+    return NextResponse.json({ error: 'PIN_TARGET_NOT_ALLOWED' }, { status: 422 });
   const current = await readContext(auth.value.id);
   const pins = current.pinned.filter((id) => id !== node.id);
   if (body.pinned) pins.push(node.id);

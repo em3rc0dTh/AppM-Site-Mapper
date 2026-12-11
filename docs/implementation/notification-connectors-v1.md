@@ -27,6 +27,8 @@ Delivery states are PENDING -> DISPATCHING -> DELIVERED, or RETRYING, or FAILED.
 
 A failed SMTP delivery does not block SNMP, Syslog, Webhook, Relay, the local Alarm Center, or the canonical alarm itself.
 
+Worker claims use expiring leases. If a process dies while a delivery is DISPATCHING, a later worker reclaims it after lease expiry. Delivery therefore follows at-least-once semantics; downstream Webhook/Relay consumers should deduplicate using the stable SiteMapper delivery/event identifiers.
+
 ## Configuration
 
 NOTIFICATIONS_ENABLED=false is the default.

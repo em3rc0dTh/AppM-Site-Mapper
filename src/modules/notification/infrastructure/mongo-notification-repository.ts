@@ -58,19 +58,22 @@ export class MongoNotificationRepository implements NotificationRepository {
     const claimed: NotificationDelivery[] = [];
 
     for (const candidate of candidates) {
-      const claimFilter: Filter<DeliveryDocument> =
-        candidate.state === 'DISPATCHING'
-          ? {
-              id: candidate.id,
-              state: 'DISPATCHING',
-              leaseUntil: candidate.leaseUntil,
-            }
-          : {
-              id: candidate.id,
-              state: candidate.state,
-              nextAttemptAt: candidate.nextAttemptAt,
-              $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }],
-            };
+      let claimFilter: Filter<DeliveryDocument>;
+      if (candidate.state === 'DISPATCHING') {
+        if (!candidate.leaseUntil) continue;
+        claimFilter = {
+          id: candidate.id,
+          state: 'DISPATCHING',
+          leaseUntil: candidate.leaseUntil,
+        };
+      } else {
+        claimFilter = {
+          id: candidate.id,
+          state: candidate.state,
+          nextAttemptAt: candidate.nextAttemptAt,
+          $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }],
+        };
+      }
       const result = await this.deliveries.updateOne(
         claimFilter,
         {

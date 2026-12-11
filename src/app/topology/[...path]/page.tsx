@@ -482,7 +482,7 @@ export default async function TopologyNodePage({
                 <div className="front01-stage-heading-row">
                   <h1 className="front01-stage-heading">
                     {t('physicalViewHeading', {
-                      name: node.name.replace(/^BDFB\\s+/i, ''),
+                      name: node.name.replace(/^BDFB\s+/i, ''),
                     })}
                   </h1>
                   <Front01BdfbHealth

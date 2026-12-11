@@ -21,6 +21,7 @@ export class NotificationDispatcher {
     private readonly repository: NotificationRepository,
     private readonly connectors: ReadonlyMap<string, NotificationConnector>,
     private readonly config: NotificationRuntimeConfig,
+    private readonly now: () => Date = () => new Date(),
   ) {}
 
   async publishTransition(
@@ -37,7 +38,7 @@ export class NotificationDispatcher {
     });
     if (!connectorIds.length) return 0;
 
-    const now = new Date().toISOString();
+    const now = this.now().toISOString();
     const deliveries: NotificationDelivery[] = connectorIds.map((connectorId) => {
       const connector = this.connectors.get(connectorId);
       if (!connector) throw new Error('NOTIFICATION_CONNECTOR_NOT_REGISTERED:' + connectorId);
@@ -59,7 +60,7 @@ export class NotificationDispatcher {
     return deliveries.length;
   }
 
-  processDue(now = new Date()): Promise<number> {
+  processDue(now = this.now()): Promise<number> {
     if (this.processing) return this.processing;
     this.processing = this.processDueInternal(now).finally(() => {
       this.processing = null;

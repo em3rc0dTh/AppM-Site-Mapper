@@ -1,8 +1,6 @@
-import { ContextPin } from '@/components/workspace/context-pin';
 import { TopologyContextTree } from '@/components/topology/context-tree';
 import { DeleteEntityControl } from '@/components/topology/delete-entity-control';
 import { CasEditor } from '@/components/rack/cas-editor';
-import { TelemetryLens } from '@/components/telemetry/telemetry-lens';
 import { hasPermission } from '@/modules/identity/domain/roles';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
@@ -112,13 +110,6 @@ export default async function RackPage({
                 <CasEditor view={result.value} />
               </div>
             )}
-            <ContextPin entityId={rackId} />
-          </div>
-          <div id="telemetry" className="zip-rack-telemetry">
-            <TelemetryLens
-              label={result.value.rack.name}
-              entityIds={result.value.inventory.map((item) => item.id)}
-            />
           </div>
         </section>
       </div>

@@ -1,3 +1,5 @@
+[Reading 392 lines from start (total: 392 lines, 0 remaining)]
+
 import { randomUUID } from 'node:crypto';
 import type { Db, Document, OptionalUnlessRequiredId } from 'mongodb';
 
@@ -207,10 +209,7 @@ export class BreakerLimitService {
       ) {
         changedFields.push('assertAboveA');
       }
-      if (
-        input.changes.clearBelowA !== undefined &&
-        input.changes.clearBelowA !== previousClear
-      ) {
+      if (input.changes.clearBelowA !== undefined && input.changes.clearBelowA !== previousClear) {
         changedFields.push('clearBelowA');
       }
       if (
@@ -393,3 +392,5 @@ export class BreakerLimitService {
       .toArray();
   }
 }
+
+[executed on device: TFARM04 (41aaa2a2-45b1-4e70-8348-0c4d0abdd30e)]

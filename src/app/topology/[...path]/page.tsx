@@ -1,8 +1,6 @@
 import '@/app/front-01.css';
-import { Front01StageTabs } from '@/components/workspace/front-01-stage-tabs';
 import { Front01BdfbSummary } from '@/components/workspace/front-01-bdfb-summary';
 import { Front01BdfbHealth } from '@/components/workspace/front-01-bdfb-health';
-import { DetachedWorkbenchButton } from '@/components/workbench/detached-workbench-button';
 import { ResizableWorkspace } from '@/components/workspace/resizable-workspace';
 import { SiteBoundaryWorkspace } from '@/components/topology/site-boundary-workspace';
 import Link from 'next/link';
@@ -17,7 +15,6 @@ import {
   type BreakerPowerBinding,
   type BreakerTelemetryBindingSummary,
 } from '@/components/power/bdfb-chassis';
-import { BdfbTelemetryInspector } from '@/components/power/bdfb-telemetry-inspector';
 import { BdfbPowerTree } from '@/components/power/bdfb-power-tree';
 import { TopologyContextTree } from '@/components/topology/context-tree';
 import { DeleteEntityControl } from '@/components/topology/delete-entity-control';
@@ -92,7 +89,6 @@ export default async function TopologyNodePage({
 }>) {
   const auth = await requirePermission('topology:read');
   const t = await getTranslations('pages.topology');
-  const ti = await getTranslations('bdfb.inspector.info');
 
   if (!auth.ok) {
     redirect('/login');
@@ -257,7 +253,6 @@ export default async function TopologyNodePage({
           (equipment) => equipment.lifecycle === 'ACTIVE',
         )
       : [];
-  const descendantEquipmentIds = bdfbEquipment.map((equipment) => equipment.id);
   const installedBreakerIds =
     bdfbPresentation?.shelves.flatMap((shelf) =>
       shelf.frames.flatMap((frame) =>
@@ -483,84 +478,29 @@ export default async function TopologyNodePage({
 
           <div className="operational-stage-body">
             {node.kind === 'DEVICE' && bdfbPresentation ? (
-              <Front01StageTabs
-                compactHeading={mk2PhysicalBdfb}
-                label={t('views')}
-                physicalHeading={t('physicalViewHeading', {
-                  name: node.name.replace(/^BDFB\s+/i, ''),
-                })}
-                operationHeading={node.name}
-                headingStatus={
+              <section className="front01-stage">
+                <div className="front01-stage-heading-row">
+                  <h1 className="front01-stage-heading">
+                    {t('physicalViewHeading', {
+                      name: node.name.replace(/^BDFB\s+/i, ''),
+                    })}
+                  </h1>
                   <Front01BdfbHealth
                     deviceId={node.id}
                     installedEquipmentIds={installedBreakerIds}
                   />
-                }
-                headingActions={
-                  hasPermission(auth.value.role, 'telemetry:read') ? (
-                    <DetachedWorkbenchButton
-                      href={`/workbench/load-report?deviceId=${encodeURIComponent(node.id)}&window=24h`}
-                      windowName={`site-mapper-load-report-${node.id}`}
-                      label={ti('openLoadReport')}
-                    />
-                  ) : null
-                }
-                physical={
-                  <>
-                    {' '}
-                    <BdfbChassis
-                      key={query.panel ?? 'bdfb-overview'}
-                      device={node}
-                      presentation={bdfbPresentation}
-                      {...(query.panel ? { activePanelId: query.panel } : {})}
-                      powerBindings={bdfbPowerBindings}
-                      telemetryBindings={bdfbTelemetryBindings}
-                      declaredDestinations={declaredBdfbDestinations}
-                      canWritePower={canWritePower}
-                    />
-                  </>
-                }
-                operation={
-                  <>
-                    {' '}
-                    <BdfbTelemetryInspector
-                      key={query.panel ?? 'bdfb-operation'}
-                      node={node}
-                      presentation={bdfbPresentation}
-                      {...(query.panel ? { activePanelId: query.panel } : {})}
-                      location={trail
-                        .filter((item) => item.kind === 'SITE' || item.kind === 'STRUCTURE')
-                        .map((item) => item.name)
-                        .join(' / ')}
-                      feeds={bdfbPowerBindings.flatMap((binding) =>
-                        binding.feed ? [binding.feed] : [],
-                      )}
-                      mappedBreakerCount={mappedBdfbBreakerCount}
-                      descendantEquipmentIds={descendantEquipmentIds}
-                    />
-                  </>
-                }
-                maintenance={
-                  <>
-                    <BdfbTelemetryInspector
-                      mode="maintenance"
-                      key={query.panel ?? 'bdfb-maintenance'}
-                      node={node}
-                      presentation={bdfbPresentation}
-                      {...(query.panel ? { activePanelId: query.panel } : {})}
-                      location={trail
-                        .filter((item) => item.kind === 'SITE' || item.kind === 'STRUCTURE')
-                        .map((item) => item.name)
-                        .join(' / ')}
-                      feeds={bdfbPowerBindings.flatMap((binding) =>
-                        binding.feed ? [binding.feed] : [],
-                      )}
-                      mappedBreakerCount={mappedBdfbBreakerCount}
-                      descendantEquipmentIds={descendantEquipmentIds}
-                    />
-                  </>
-                }
-              />
+                </div>
+                <BdfbChassis
+                  key={query.panel ?? 'bdfb-overview'}
+                  device={node}
+                  presentation={bdfbPresentation}
+                  {...(query.panel ? { activePanelId: query.panel } : {})}
+                  powerBindings={bdfbPowerBindings}
+                  telemetryBindings={bdfbTelemetryBindings}
+                  declaredDestinations={declaredBdfbDestinations}
+                  canWritePower={canWritePower}
+                />
+              </section>
             ) : node.kind === 'DEVICE' && node.deviceType === 'BDFB' ? (
               <section className="zip-bdfb-recovery-state" role="status">
                 <div>

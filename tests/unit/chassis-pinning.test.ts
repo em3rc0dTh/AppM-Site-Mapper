@@ -78,5 +78,11 @@ describe('chassis-only pinning', () => {
       expect(result).toEqual({ ok: false, error: 'PIN_TARGET_NOT_ALLOWED' });
       expect((await repository.getById(id))?.pinned).toBe(false);
     }
+
+    const legacyShelf = { ...shelf, pinned: true };
+    const cleanupRepository = new MemoryTopologyRepository([device, chassis, legacyShelf]);
+    const cleanup = await new InventoryService(cleanupRepository).setPinned(legacyShelf.id, false);
+    expect(cleanup.ok).toBe(true);
+    expect((await cleanupRepository.getById(legacyShelf.id))?.pinned).toBe(false);
   });
 });

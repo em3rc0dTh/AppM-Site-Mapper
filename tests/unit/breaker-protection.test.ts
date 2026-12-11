@@ -154,4 +154,3 @@ describe('S01 breaker protection contract', () => {
     });
   });
 });
-

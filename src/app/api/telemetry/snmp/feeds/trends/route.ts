@@ -20,6 +20,13 @@ import {
 } from '@/modules/telemetry/application/qdf-total-voltage';
 import { isBdfbFeedPort } from '@/modules/telemetry/application/snmp-feed-service';
 import {
+  controllerProfileFromAttributes,
+  type SnmpControllerProfile,
+} from '@/modules/telemetry/domain/snmp-controller-profile';
+import type { Signal } from '@/modules/telemetry/domain/industrial/observations';
+import type { SnmpHistoricalBucket } from '@/modules/telemetry/infrastructure/http-telemetry-store';
+import { getMongoDatabase } from '@/shared/infrastructure/mongodb/client';
+import {
   TELEMETRY_HISTORY_WINDOWS,
   type TelemetryHistoryWindow,
 } from '@/modules/telemetry/domain/history';
@@ -29,6 +36,200 @@ import { createTopologyRepository } from '@/modules/topology/infrastructure/topo
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+type FeedPort = Readonly<{
+  id: string;
+  name: string;
+  attributes?: Readonly<Record<string, unknown>>;
+}>;
+
+type HistoricalSignalRow = Readonly<{
+  signalId: string;
+  eventId: string;
+  observedAt: string;
+  signal: Signal;
+}>;
+
+function rawNumber(signal: Signal): number | null {
+  return typeof signal.rawValue === 'number' && Number.isFinite(signal.rawValue)
+    ? signal.rawValue
+    : null;
+}
+
+/**
+ * Temporary operational recovery for the customer-facing 24h report.
+ * Reuses the already-commissioned ELTEK balance contract:
+ *   B = branch, A = total - branch.
+ * It does not alter certified ACCESS_PORT bindings or LIVE telemetry.
+ */
+async function controllerBalance24hFeeds(
+  profile: SnmpControllerProfile,
+  ports: readonly FeedPort[],
+): Promise<
+  | readonly {
+      accessPortId: string;
+      label: string;
+      side: 'A' | 'B';
+      feedPosition: 'A' | 'B';
+      sourceMode: 'FIELD';
+      powerSourceMode: 'FIELD';
+      voltageSourceMode: 'FIELD';
+      verified: false;
+      powerVerified: false;
+      voltageVerified: false;
+      points: readonly SnmpHistoricalBucket[];
+      voltagePoints: readonly SnmpHistoricalBucket[];
+    }[]
+  | null
+> {
+  const balance = profile.balance;
+  const normalization = balance?.normalization;
+  if (!balance || !normalization) return null;
+
+  const portA = ports.find((port) => port.attributes?.feed === 'A');
+  const portB = ports.find((port) => port.attributes?.feed === 'B');
+  if (!portA || !portB) return null;
+
+  const db = await getMongoDatabase();
+  const signalDocs = await db
+    .collection<{ signalId: string; sourceIdentity: string; signal: Signal }>('industrial_signals')
+    .find({
+      sourceIdentity: profile.sourceIdentity,
+      'signal.key': { $in: [balance.totalOid, balance.branchOid, balance.voltageOid] },
+    })
+    .toArray();
+
+  const signalFor = (key: string) => {
+    const matches = signalDocs.filter((row) => row.signal.key === key);
+    return matches.length === 1 ? matches[0]! : null;
+  };
+
+  const totalSignal = signalFor(balance.totalOid);
+  const branchSignal = signalFor(balance.branchOid);
+  const voltageSignal = signalFor(balance.voltageOid);
+  if (!totalSignal || !branchSignal || !voltageSignal) return null;
+
+  const from = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const history = db.collection<HistoricalSignalRow>('industrial_signal_history');
+  const readHistory = (signalId: string) =>
+    history
+      .find({ signalId, observedAt: { $gte: from } })
+      .project<HistoricalSignalRow>({ _id: 0, signalId: 1, eventId: 1, observedAt: 1, signal: 1 })
+      .sort({ observedAt: 1 })
+      .toArray();
+  const [totals, branches, voltages] = await Promise.all([
+    readHistory(totalSignal.signalId),
+    readHistory(branchSignal.signalId),
+    readHistory(voltageSignal.signalId),
+  ]);
+
+  const totalByEvent = new Map(totals.map((row) => [row.eventId, row] as const));
+  const branchByEvent = new Map(branches.map((row) => [row.eventId, row] as const));
+  const voltageByEvent = new Map(voltages.map((row) => [row.eventId, row] as const));
+
+  const bucketMs = 120_000;
+  const coherentByBucket = new Map<
+    string,
+    {
+      observedAt: string;
+      currentA: number;
+      currentB: number;
+      voltageV: number;
+    }
+  >();
+
+  for (const [eventId, totalRow] of totalByEvent) {
+    const branchRow = branchByEvent.get(eventId);
+    const voltageRow = voltageByEvent.get(eventId);
+    if (!branchRow || !voltageRow) continue;
+
+    const totalRaw = rawNumber(totalRow.signal);
+    const branchRaw = rawNumber(branchRow.signal);
+    const voltageRaw = rawNumber(voltageRow.signal);
+    if (totalRaw === null || branchRaw === null || voltageRaw === null) continue;
+
+    const totalA = totalRaw * normalization.totalCurrentScale;
+    const currentB = branchRaw * normalization.branchCurrentScale;
+    const currentA = totalA - currentB;
+    const voltageV = voltageRaw * normalization.voltageScale;
+    if (
+      !Number.isFinite(currentA) ||
+      !Number.isFinite(currentB) ||
+      !Number.isFinite(voltageV) ||
+      currentA < 0 ||
+      currentB < 0
+    )
+      continue;
+
+    const observedMs = Math.max(
+      Date.parse(totalRow.signal.observedAt),
+      Date.parse(branchRow.signal.observedAt),
+      Date.parse(voltageRow.signal.observedAt),
+    );
+    if (!Number.isFinite(observedMs)) continue;
+    const bucketAt = new Date(Math.floor(observedMs / bucketMs) * bucketMs).toISOString();
+    coherentByBucket.set(bucketAt, {
+      observedAt: new Date(observedMs).toISOString(),
+      currentA,
+      currentB,
+      voltageV,
+    });
+  }
+
+  const ordered = [...coherentByBucket.entries()].sort(([a], [b]) => a.localeCompare(b));
+  if (ordered.length < 2) return null;
+
+  const pointsFor = (side: 'A' | 'B'): readonly SnmpHistoricalBucket[] => {
+    let previous: { observedAt: string; powerW: number } | null = null;
+    return ordered.map(([bucketAt, value]) => {
+      const currentA = side === 'A' ? value.currentA : value.currentB;
+      const powerW = Math.abs(value.voltageV) * currentA;
+      const previousAt = previous ? Date.parse(previous.observedAt) : NaN;
+      const currentAt = Date.parse(value.observedAt);
+      const coveredSeconds =
+        previous && Number.isFinite(previousAt) && currentAt > previousAt
+          ? (currentAt - previousAt) / 1000
+          : 0;
+      const acceptedCoverage = coveredSeconds > 0 && coveredSeconds <= 300 ? coveredSeconds : 0;
+      const estimatedEnergyKwh =
+        previous && acceptedCoverage > 0
+          ? ((previous.powerW + powerW) / 2) * (acceptedCoverage / 3_600_000)
+          : null;
+      previous = { observedAt: value.observedAt, powerW };
+      return {
+        bucketAt,
+        observedAt: value.observedAt,
+        currentA,
+        voltageV: value.voltageV,
+        powerW,
+        estimatedEnergyKwh,
+        coveredSeconds: acceptedCoverage,
+        sampleCount: 1,
+        pairedSampleCount: 1,
+      };
+    });
+  };
+
+  const makeFeed = (port: FeedPort, side: 'A' | 'B') => {
+    const points = pointsFor(side);
+    return {
+      accessPortId: port.id,
+      label: port.name,
+      side,
+      feedPosition: side,
+      sourceMode: 'FIELD' as const,
+      powerSourceMode: 'FIELD' as const,
+      voltageSourceMode: 'FIELD' as const,
+      verified: false as const,
+      powerVerified: false as const,
+      voltageVerified: false as const,
+      points,
+      voltagePoints: points,
+    };
+  };
+
+  return [makeFeed(portA, 'A'), makeFeed(portB, 'B')];
+}
 
 export async function GET(request: Request) {
   const auth = await requirePermission('telemetry:read');
@@ -186,9 +387,15 @@ export async function GET(request: Request) {
         voltageToleranceV,
       },
     );
-    const operationalExpectedFeedCount = assessment?.expectedFeedCount ?? ports.length;
+    const controllerProfile = controllerProfileFromAttributes(device.attributes);
+    const controllerFeeds =
+      window === '24h' && controllerProfile
+        ? await controllerBalance24hFeeds(controllerProfile, ports)
+        : null;
+    const operationalFeeds = controllerFeeds ?? feeds;
+    const operationalExpectedFeedCount = assessment?.expectedFeedCount ?? operationalFeeds.length;
     const operationalTotalCurrent = projectOperationalHistoricalTotalCurrent(
-      feeds.map((feed) => ({
+      operationalFeeds.map((feed) => ({
         accessPortId: feed.accessPortId,
         position: feed.feedPosition ?? feed.side,
         verified: feed.verified,
@@ -198,7 +405,7 @@ export async function GET(request: Request) {
       operationalExpectedFeedCount,
     );
     const operationalTotalPower = projectOperationalHistoricalTotalPower(
-      feeds.map((feed) => ({
+      operationalFeeds.map((feed) => ({
         accessPortId: feed.accessPortId,
         position: feed.feedPosition ?? feed.side,
         verified: feed.powerVerified,
@@ -208,7 +415,7 @@ export async function GET(request: Request) {
       operationalExpectedFeedCount,
     );
     const operationalTotalEnergy = projectOperationalHistoricalTotalEnergy(
-      feeds.map((feed) => ({
+      operationalFeeds.map((feed) => ({
         accessPortId: feed.accessPortId,
         position: feed.feedPosition ?? feed.side,
         verified: feed.powerVerified,
@@ -218,7 +425,7 @@ export async function GET(request: Request) {
       operationalExpectedFeedCount,
     );
     const operationalTotalVoltage = projectOperationalHistoricalVoltage(
-      feeds.map((feed) => ({
+      operationalFeeds.map((feed) => ({
         accessPortId: feed.accessPortId,
         side: feed.side === 'A' || feed.side === 'B' ? feed.side : null,
         position: feed.feedPosition ?? feed.side,

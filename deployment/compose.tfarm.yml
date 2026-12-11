@@ -10,6 +10,7 @@ services:
     cpus: 1.0
     restart: unless-stopped
     environment:
+      AUTH_TRUSTED_PROXY_TOKEN: '${AUTH_TRUSTED_PROXY_TOKEN:?Set trusted proxy token}'
       INDUSTRIAL_MQTT_SPOOL: /app/.runtime/industrial-mqtt
     volumes:
       - tfarm_mqtt_spool:/app/.runtime/industrial-mqtt

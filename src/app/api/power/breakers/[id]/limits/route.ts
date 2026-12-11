@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { BreakerLimitService } from '@/modules/power/application/breaker-limit-service';
 import {
+  parseBreakerPolicyRemovalInput,
   parseBreakerProtectionInput,
   parseBreakerProtectionPatchInput,
 } from '@/modules/power/domain/breaker-protection';
@@ -66,6 +67,32 @@ export async function GET(_request: Request, context: Context) {
   }
 }
 
+export async function DELETE(request: Request, context: Context) {
+  const auth = await requirePermission('power:write');
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: 403 });
+  if (!isSafeMutationRequest(request)) {
+    return NextResponse.json({ error: 'CROSS_SITE_MUTATION_REJECTED' }, { status: 403 });
+  }
+  if (getPersistenceMode() !== 'mongodb') return unavailable();
+
+  const body = await readBoundedJson(request, { maxBytes: 1024, maxDepth: 2, maxNodes: 8 });
+  if (!body.ok) {
+    return NextResponse.json({ error: body.error }, { status: jsonBodyErrorStatus(body.error) });
+  }
+
+  try {
+    const { id } = await context.params;
+    const input = parseBreakerPolicyRemovalInput(body.value);
+    const service = new BreakerLimitService(await getMongoDatabase());
+    return NextResponse.json(await service.removeOvercurrentPolicy(id, input, auth.value.id), {
+      headers: { 'Cache-Control': 'no-store' },
+    });
+  } catch (error) {
+    const code = error instanceof Error ? error.message : 'BREAKER_LIMIT_WRITE_FAILED';
+    return NextResponse.json({ error: publicCode(code) }, { status: status(code) });
+  }
+}
+
 export async function PATCH(request: Request, context: Context) {
   const auth = await requirePermission('power:write');
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: 403 });
@@ -117,3 +144,4 @@ export async function PATCH(request: Request, context: Context) {
     return NextResponse.json({ error: publicCode(code) }, { status: status(code) });
   }
 }
+

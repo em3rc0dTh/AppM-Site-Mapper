@@ -68,7 +68,9 @@ function notifyNewBrowserAlarms(snapshot: AlarmSnapshot): void {
     });
     notification.onclick = () => {
       window.focus();
-      window.location.assign('/alarms/' + encodeURIComponent(alarm.id));
+      window.location.assign(
+        new URL('/alarms/' + encodeURIComponent(alarm.id), window.location.origin).toString(),
+      );
       notification.close();
     };
   }

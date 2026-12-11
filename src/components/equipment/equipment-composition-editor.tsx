@@ -21,7 +21,10 @@ import type {
 } from '@/modules/topology/domain/entities';
 import { EQUIPMENT_TYPES } from '@/modules/topology/domain/type-parsers';
 import { allowedChildEquipmentTypes, canInstallChildType } from './allowed-child-equipment-types';
-import type { AssetTemplate } from '@/modules/warehouse/domain/template';
+import {
+  guidedDefaultEquipmentType,
+  guidedEquipmentCreationProfile,
+} from './guided-equipment-creation';
 import type { CompositionBreakerBinding } from '@/modules/telemetry/domain/composition-breaker-telemetry';
 import type { PortConnectionView } from '@/modules/power/domain/port-connection-view';
 
@@ -84,13 +87,8 @@ export function EquipmentCompositionEditor({
     equipment.presentation?.childrenVisibility ?? 'AUTO',
   );
   const [targetSlot, setTargetSlot] = useState<number | null>(null);
-  const [mode, setMode] = useState<'warehouse' | 'one-off'>('warehouse');
-  const [warehouseChildMode, setWarehouseChildMode] = useState<EquipmentChildMode>('DYNAMIC');
-  const [warehouseChildCapacity, setWarehouseChildCapacity] = useState('');
   const [oneOffChildMode, setOneOffChildMode] = useState<EquipmentChildMode>('DYNAMIC');
-  const [templates, setTemplates] = useState<readonly AssetTemplate[]>([]);
-  const [templateId, setTemplateId] = useState('');
-  const [loadingTemplates, setLoadingTemplates] = useState(false);
+  const [oneOffType, setOneOffType] = useState<EquipmentType>('CUSTOM');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const activeCalibration = activeCurrentCalibration(equipment);
@@ -135,29 +133,7 @@ export function EquipmentCompositionEditor({
       ? equipment.children.flatMap((childId, index) => (childId === null ? [index] : []))
       : [];
 
-  const selectedTemplate = templates.find((template) => template.id === templateId);
   const isActive = equipment.lifecycle === 'ACTIVE';
-
-  async function loadTemplates() {
-    if (templates.length || loadingTemplates) return;
-    setLoadingTemplates(true);
-    setError('');
-    try {
-      const response = await fetch('/api/warehouse/templates');
-      const data = (await response.json()) as { templates?: AssetTemplate[]; error?: string };
-      if (!response.ok) throw new Error(t('warehouseLoadFailed'));
-      const next = (data.templates ?? []).filter(
-        (template) =>
-          !allowed.length || !template.equipmentType || allowed.includes(template.equipmentType),
-      );
-      setTemplates(next);
-      setTemplateId(next[0]?.id ?? '');
-    } catch {
-      setError(t('warehouseLoadFailed'));
-    } finally {
-      setLoadingTemplates(false);
-    }
-  }
 
   function compositionFromForm(form: FormData) {
     return {
@@ -169,40 +145,6 @@ export function EquipmentCompositionEditor({
       childrenVisibility: String(form.get('presentationVisibility') ?? 'AUTO') as
         'AUTO' | 'INLINE' | 'SUMMARY',
     };
-  }
-
-  function presentationFields() {
-    return (
-      <fieldset>
-        <legend>{t('layout')}</legend>
-        <label>
-          {t('direction')}
-          <select key="instance-direction" name="presentationDirection" defaultValue="ROW">
-            <option value="ROW">{t('row')}</option>
-            <option value="COLUMN">{t('column')}</option>
-          </select>
-        </label>
-        <label>
-          {t('maxPerLine')}
-          <select key="instance-max" name="presentationMaxPerLine" defaultValue="auto">
-            <option value="auto">{t('auto')}</option>
-            {Array.from({ length: 256 }, (_, index) => index + 1).map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          {t('childDisplay')}
-          <select key="instance-visibility" name="presentationVisibility" defaultValue="AUTO">
-            <option value="AUTO">{t('auto')}</option>
-            <option value="INLINE">{t('inline')}</option>
-            <option value="SUMMARY">{t('summary')}</option>
-          </select>
-        </label>
-      </fieldset>
-    );
   }
 
   function telemetryPrefixField(defaultValue = '') {
@@ -223,10 +165,13 @@ export function EquipmentCompositionEditor({
   }
 
   function openComposer(slot: number | null) {
+    const nextType = guidedDefaultEquipmentType(permissibleChildTypes);
+    const profile = guidedEquipmentCreationProfile(nextType);
     setTargetSlot(slot);
+    setOneOffType(nextType);
+    setOneOffChildMode(profile.childMode);
     setComposerOpen(true);
     setError('');
-    void loadTemplates();
   }
 
   async function configureEquipment(event: FormEvent<HTMLFormElement>) {
@@ -270,73 +215,16 @@ export function EquipmentCompositionEditor({
     }
   }
 
-  async function createFromWarehouse(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const typeOverride = String(form.get('equipmentType') ?? '');
-    const effectiveType = typeOverride || selectedTemplate?.equipmentType || 'CUSTOM';
-    if (!canInstallChildType(allowed, effectiveType as EquipmentType)) {
-      setError(
-        t('incompatibleTypeSelection', {
-          types: allowed.map(label).join(', '),
-          selected: effectiveType.replaceAll('_', ' '),
-        }),
-      );
-      return;
-    }
-    const resolvedMode = warehouseChildMode;
-    const resolvedCapacity = warehouseChildCapacity.trim()
-      ? Number(warehouseChildCapacity)
-      : undefined;
-    if (
-      resolvedMode === 'POSITIONAL' &&
-      (!Number.isInteger(resolvedCapacity) || (resolvedCapacity ?? 0) < 1)
-    ) {
-      setError(t('positionalSlotsRequired'));
-      return;
-    }
-    setBusy(true);
-    setError('');
-    try {
-      const response = await fetch('/api/warehouse/instantiate-equipment', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          templateId,
-          presentation: compositionFromForm(form),
-          parentEquipmentId: equipment.id,
-          ...(targetSlot === null ? {} : { slotIndex: targetSlot }),
-          name: String(form.get('name') ?? ''),
-          serialNumber: String(form.get('serialNumber') ?? ''),
-          partNumber: String(form.get('partNumber') ?? ''),
-          aliases: aliasesFromForm(form.get('aliases')),
-          category: String(form.get('category') ?? ''),
-          equipmentType: String(form.get('equipmentType') ?? '') || undefined,
-          childMode: warehouseChildMode,
-          childCapacity: resolvedMode === 'POSITIONAL' ? resolvedCapacity : undefined,
-          telemetryPointPrefix: String(form.get('telemetryPointPrefix') ?? ''),
-        }),
-      });
-      await response.json();
-      if (!response.ok) throw new Error(t('createFailed'));
-      setComposerOpen(false);
-      router.refresh();
-    } catch {
-      setError(t('createFailed'));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function createOneOff(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const type = String(form.get('equipmentType') ?? 'CUSTOM') as EquipmentType;
+    const type = oneOffType;
     if (!canInstallChildType(allowed, type)) {
       setError(t('incompatibleChildType', { types: allowed.map(label).join(', ') }));
       return;
     }
-    const childMode = oneOffChildMode;
+    const profile = guidedEquipmentCreationProfile(type);
+    const childMode = profile.configurableChildMode ? oneOffChildMode : profile.childMode;
     setBusy(true);
     setError('');
     try {
@@ -417,14 +305,7 @@ export function EquipmentCompositionEditor({
     }
   }
 
-  const defaultOneOffType: EquipmentType =
-    allowed.length === 1 && allowed[0] ? allowed[0] : 'CUSTOM';
-  const defaultWarehouseType: EquipmentType | '' = selectedTemplate?.equipmentType
-    ? ''
-    : allowed.length === 1 && allowed[0]
-      ? allowed[0]
-      : '';
-
+  const guidedProfile = guidedEquipmentCreationProfile(oneOffType);
   const visibleCount = equipment.children.length;
   const displayPolicy = equipment.presentation?.childrenVisibility ?? 'AUTO';
   const summary =
@@ -825,214 +706,115 @@ export function EquipmentCompositionEditor({
             </button>
           </header>
 
-          <div className="equipment-composer-tabs">
-            <button
-              type="button"
-              className={mode === 'warehouse' ? 'is-active' : undefined}
-              onClick={() => setMode('warehouse')}
-            >
-              {t('warehouse')}
-            </button>
-            <button
-              type="button"
-              className={mode === 'one-off' ? 'is-active' : undefined}
-              onClick={() => setMode('one-off')}
-            >
-              {t('oneOff')}
-            </button>
-          </div>
-
-          {mode === 'warehouse' ? (
-            <form onSubmit={createFromWarehouse}>
-              <label>
-                {t('template')}
-                <select
-                  value={templateId}
-                  onChange={(event) => {
-                    setTemplateId(event.target.value);
-                    setWarehouseChildMode('DYNAMIC');
-                    setWarehouseChildCapacity('');
-                  }}
-                  disabled={loadingTemplates}
-                  required
-                >
-                  {!templates.length ? (
-                    <option value="">{loadingTemplates ? t('loading') : t('noTemplates')}</option>
-                  ) : null}
-                  {templates.map((template) => (
-                    <option key={template.id} value={template.id}>
-                      {template.name} · {template.equipmentType ?? 'CUSTOM'}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {selectedTemplate ? (
-                <div className="equipment-template-preview">
-                  <strong>{selectedTemplate.name}</strong>
-                  <span>
-                    {selectedTemplate.equipmentType ?? 'CUSTOM'} · {t('instanceHelp')}
-                  </span>
-                </div>
-              ) : null}
-              <label>
-                {t('name')}
-                <input
-                  name="name"
-                  maxLength={120}
-                  placeholder={selectedTemplate?.name ?? t('equipmentName')}
-                />
-              </label>
-              {allowed.length > 0 ? (
-                <p className="equipment-child-type-notice">
-                  {t('onlyTypes', {
-                    parent: label(equipment.equipmentType),
-                    types: allowed.map(label).join(', '),
-                  })}
-                </p>
-              ) : null}
-              <label>
-                {t('typeOverride')}
-                <select
-                  key={templateId + ':' + defaultWarehouseType}
-                  name="equipmentType"
-                  defaultValue={defaultWarehouseType}
-                >
-                  <option value="">
-                    {t('useTemplate', { type: selectedTemplate?.equipmentType ?? 'CUSTOM' })}
+          <form onSubmit={createOneOff}>
+            <label>
+              {t('nameLabel')}
+              <input name="name" required maxLength={120} />
+            </label>
+            <label>
+              {t('equipmentType')}
+              <select
+                name="equipmentType"
+                value={oneOffType}
+                onChange={(event) => {
+                  const nextType = event.target.value as EquipmentType;
+                  const profile = guidedEquipmentCreationProfile(nextType);
+                  setOneOffType(nextType);
+                  setOneOffChildMode(profile.childMode);
+                }}
+              >
+                {permissibleChildTypes.map((type) => (
+                  <option key={type} value={type}>
+                    {label(type)}
                   </option>
-                  {permissibleChildTypes.map((type) => (
-                    <option key={type} value={type}>
-                      {label(type)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                {t('modeInstance')}
-                <select
-                  name="childMode"
-                  value={warehouseChildMode}
-                  onChange={(event) => {
-                    setWarehouseChildMode(event.target.value as EquipmentChildMode);
-                    setWarehouseChildCapacity('');
-                  }}
-                >
-                  <option value="DYNAMIC">{t('dynamic')}</option>
-                  <option value="POSITIONAL">{t('positionalShort')}</option>
-                </select>
-              </label>
-              {warehouseChildMode === 'POSITIONAL' ? (
-                <label>
-                  {t('slotsInstance')}
-                  <input
-                    name="childCapacity"
-                    type="number"
-                    min="1"
-                    max="256"
-                    required
-                    value={warehouseChildCapacity}
-                    placeholder={t('slotsPlaceholder')}
-                    onChange={(event) => setWarehouseChildCapacity(event.target.value)}
-                  />
-                </label>
-              ) : null}
-              {warehouseChildMode === 'POSITIONAL' ? telemetryPrefixField() : null}
-              <label>
-                {t('serial')}
-                <input name="serialNumber" maxLength={120} />
-              </label>
-              <label>
-                {t('mk1_part_number_p_n')} <input name="partNumber" maxLength={120} />
-              </label>
-              <label>
-                {t('mk1_aliases')}{' '}
-                <textarea
-                  name="aliases"
-                  maxLength={1200}
-                  placeholder={t('mk1_one_per_line_or_comma_separated')}
-                />
-              </label>
-              <label>
-                {t('categoryOverride')}
-                <input name="category" maxLength={120} />
-              </label>
-              {presentationFields()}
-              <button type="submit" disabled={busy || !templateId}>
-                {busy ? t('creating') : t('install')}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={createOneOff}>
-              <label>
-                {t('nameLabel')}
-                <input name="name" required maxLength={120} />
-              </label>
-              <label>
-                {t('equipmentType')}
-                <select name="equipmentType" defaultValue={defaultOneOffType}>
-                  {permissibleChildTypes.map((type) => (
-                    <option key={type} value={type}>
-                      {label(type)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                ))}
+              </select>
+            </label>
+
+            {guidedProfile.configurableChildMode ? (
               <label>
                 {t('childMode')}
                 <select
                   name="childMode"
                   value={oneOffChildMode}
-                  onChange={(event) => setOneOffChildMode(event.target.value as EquipmentChildMode)}
+                  onChange={(event) =>
+                    setOneOffChildMode(event.target.value as EquipmentChildMode)
+                  }
                 >
                   <option value="DYNAMIC">{t('dynamic')}</option>
                   <option value="POSITIONAL">{t('positionalShort')}</option>
                 </select>
               </label>
-              {oneOffChildMode === 'POSITIONAL' ? (
-                <label>
-                  {t('childSlots')}
-                  <input
-                    name="childCapacity"
-                    type="number"
-                    min="1"
-                    max="256"
-                    required
-                    placeholder={t('positionsPlaceholder')}
-                  />
-                </label>
-              ) : null}
-              {oneOffChildMode === 'POSITIONAL' ? telemetryPrefixField() : null}
+            ) : null}
+
+            {(guidedProfile.requiresChildCapacity ||
+              (guidedProfile.configurableChildMode && oneOffChildMode === 'POSITIONAL')) ? (
               <label>
-                {t('serial')}
-                <input name="serialNumber" maxLength={120} />
-              </label>
-              <label>
-                {t('mk1_part_number_p_n')} <input name="partNumber" maxLength={120} />
-              </label>
-              <label>
-                {t('mk1_aliases')}{' '}
-                <textarea
-                  name="aliases"
-                  maxLength={1200}
-                  placeholder={t('mk1_one_per_line_or_comma_separated')}
+                {t('childSlots')}
+                <input
+                  name="childCapacity"
+                  type="number"
+                  min="1"
+                  max="256"
+                  required
+                  placeholder={t('positionsPlaceholder')}
                 />
               </label>
-              <label>
-                {t('mk1_manufacturer')} <input name="manufacturer" maxLength={120} />
-              </label>
-              <label>
-                {t('mk1_model')} <input name="model" maxLength={120} />
-              </label>
-              <label>
-                {t('category')}
-                <input name="category" maxLength={120} />
-              </label>
-              {presentationFields()}
-              <button type="submit" disabled={busy}>
-                {busy ? t('creating') : t('create')}
-              </button>
-            </form>
-          )}
+            ) : null}
+
+            {guidedProfile.supportsTelemetryPrefix &&
+            (guidedProfile.childMode === 'POSITIONAL' ||
+              (guidedProfile.configurableChildMode && oneOffChildMode === 'POSITIONAL'))
+              ? telemetryPrefixField()
+              : null}
+
+            {guidedProfile.identityFields.length ? (
+              <details>
+                <summary>{t('additionalIdentification')}</summary>
+                {guidedProfile.identityFields.includes('serialNumber') ? (
+                  <label>
+                    {t('serial')}
+                    <input name="serialNumber" maxLength={120} />
+                  </label>
+                ) : null}
+                {guidedProfile.identityFields.includes('partNumber') ? (
+                  <label>
+                    {t('mk1_part_number_p_n')} <input name="partNumber" maxLength={120} />
+                  </label>
+                ) : null}
+                {guidedProfile.identityFields.includes('aliases') ? (
+                  <label>
+                    {t('mk1_aliases')}{' '}
+                    <textarea
+                      name="aliases"
+                      maxLength={1200}
+                      placeholder={t('mk1_one_per_line_or_comma_separated')}
+                    />
+                  </label>
+                ) : null}
+                {guidedProfile.identityFields.includes('manufacturer') ? (
+                  <label>
+                    {t('mk1_manufacturer')} <input name="manufacturer" maxLength={120} />
+                  </label>
+                ) : null}
+                {guidedProfile.identityFields.includes('model') ? (
+                  <label>
+                    {t('mk1_model')} <input name="model" maxLength={120} />
+                  </label>
+                ) : null}
+                {guidedProfile.identityFields.includes('category') ? (
+                  <label>
+                    {t('category')}
+                    <input name="category" maxLength={120} />
+                  </label>
+                ) : null}
+              </details>
+            ) : null}
+
+            <button type="submit" disabled={busy}>
+              {busy ? t('creating') : t('create')}
+            </button>
+          </form>
 
           {error ? <p role="alert">{error}</p> : null}
         </div>
@@ -1046,3 +828,4 @@ export function EquipmentCompositionEditor({
     </section>
   );
 }
+

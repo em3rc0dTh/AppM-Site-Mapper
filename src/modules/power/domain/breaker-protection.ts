@@ -267,4 +267,3 @@ export function readBreakerProtection(
     updatedBy: typeof stored.updatedBy === 'string' ? stored.updatedBy : '',
   };
 }
-

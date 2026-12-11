@@ -144,4 +144,3 @@ export async function PATCH(request: Request, context: Context) {
     return NextResponse.json({ error: publicCode(code) }, { status: status(code) });
   }
 }
-

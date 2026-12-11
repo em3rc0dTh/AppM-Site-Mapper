@@ -439,4 +439,3 @@ describe('S01 breaker limit service', () => {
     expect(context.events).toHaveLength(0);
   });
 });
-

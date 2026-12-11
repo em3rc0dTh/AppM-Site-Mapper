@@ -2,7 +2,11 @@ import type { NotificationDelivery } from '@/modules/notification/domain/entitie
 
 export interface NotificationRepository {
   enqueue(deliveries: readonly NotificationDelivery[]): Promise<void>;
-  claimDue(now: string, limit: number, leaseUntil: string): Promise<readonly NotificationDelivery[]>;
+  claimDue(
+    now: string,
+    limit: number,
+    leaseUntil: string,
+  ): Promise<readonly NotificationDelivery[]>;
   markDelivered(id: string, deliveredAt: string): Promise<void>;
   markRetry(
     id: string,

@@ -186,7 +186,10 @@ function smtpMessage(config: SmtpConnectorConfig, delivery: NotificationDelivery
   return headers.join('\r\n') + '\r\n\r\n' + body;
 }
 
-async function runSession(config: SmtpConnectorConfig, delivery: NotificationDelivery): Promise<void> {
+async function runSession(
+  config: SmtpConnectorConfig,
+  delivery: NotificationDelivery,
+): Promise<void> {
   const security = config.security ?? 'none';
   const port = config.port ?? (security === 'tls' ? 465 : 25);
   let socket: Socket;

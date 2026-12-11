@@ -663,22 +663,22 @@ Esto elimina incluso la necesidad de que el Gateway celular sea un peer IP compl
 
 # 17. Comparación global
 
-| Característica | A — Relay WAN | B — Air-Gapped | C — Infra Cliente | D — Out-of-Band |
-|---|---:|---:|---:|---:|
-| Internet en SiteMapper | ❌ | ❌ | ❌ | ❌ |
-| Servicio externo posible | ✅ | ❌ | ✅ | ✅ |
-| Hardware nuestro adicional | Opcional | ❌ | ❌ | ✅ |
-| Nueva VM posible | ✅ | ❌ | ❌ | Opcional |
-| WhatsApp | ✅ | ❌ | Depende cliente | No necesariamente |
-| Email externo | ✅ | ❌ | Depende cliente | No necesariamente |
-| SMS | ✅ API | ❌ | Depende cliente | ✅ |
-| SNMP | ✅ | ✅ | ✅ | Opcional |
-| NMS/SIEM | ✅ | ✅ | ✅ | Opcional |
-| Funciona sin Internet corporativo | Solo localmente | ✅ | Depende cliente | ✅ |
-| Puede notificar fuera del Site | ✅ | ❌ | ✅ | ✅ |
-| Complejidad SiteMapper | Baja | Baja | Baja | Baja |
-| Complejidad infraestructura | Media | Baja | Baja/Media | Media |
-| Aislamiento OT | Alto | Máximo | Alto | Muy alto |
+| Característica                    |   A — Relay WAN | B — Air-Gapped | C — Infra Cliente |   D — Out-of-Band |
+| --------------------------------- | --------------: | -------------: | ----------------: | ----------------: |
+| Internet en SiteMapper            |              ❌ |             ❌ |                ❌ |                ❌ |
+| Servicio externo posible          |              ✅ |             ❌ |                ✅ |                ✅ |
+| Hardware nuestro adicional        |        Opcional |             ❌ |                ❌ |                ✅ |
+| Nueva VM posible                  |              ✅ |             ❌ |                ❌ |          Opcional |
+| WhatsApp                          |              ✅ |             ❌ |   Depende cliente | No necesariamente |
+| Email externo                     |              ✅ |             ❌ |   Depende cliente | No necesariamente |
+| SMS                               |          ✅ API |             ❌ |   Depende cliente |                ✅ |
+| SNMP                              |              ✅ |             ✅ |                ✅ |          Opcional |
+| NMS/SIEM                          |              ✅ |             ✅ |                ✅ |          Opcional |
+| Funciona sin Internet corporativo | Solo localmente |             ✅ |   Depende cliente |                ✅ |
+| Puede notificar fuera del Site    |              ✅ |             ❌ |                ✅ |                ✅ |
+| Complejidad SiteMapper            |            Baja |           Baja |              Baja |              Baja |
+| Complejidad infraestructura       |           Media |           Baja |        Baja/Media |             Media |
+| Aislamiento OT                    |            Alto |         Máximo |              Alto |          Muy alto |
 
 ---
 

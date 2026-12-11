@@ -32,7 +32,10 @@ export class WebhookNotificationConnector implements NotificationConnector {
       if (!token) {
         return {
           status: 'permanent_failure',
-          error: { code: 'WEBHOOK_SECRET_MISSING', message: 'Configured bearer secret is missing.' },
+          error: {
+            code: 'WEBHOOK_SECRET_MISSING',
+            message: 'Configured bearer secret is missing.',
+          },
         };
       }
       headers.authorization = 'Bearer ' + token;

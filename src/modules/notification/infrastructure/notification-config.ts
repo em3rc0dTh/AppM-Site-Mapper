@@ -52,10 +52,7 @@ export interface SnmpV2cConnectorConfig extends BaseConnectorConfig {
 }
 
 export type NotificationConnectorConfig =
-  | WebhookConnectorConfig
-  | SyslogConnectorConfig
-  | SmtpConnectorConfig
-  | SnmpV2cConnectorConfig;
+  WebhookConnectorConfig | SyslogConnectorConfig | SmtpConnectorConfig | SnmpV2cConnectorConfig;
 
 export interface NotificationRuntimeConfig {
   readonly enabled: boolean;
@@ -118,10 +115,7 @@ function parseHost(value: unknown): string {
 }
 
 function parseOid(value: unknown, field: string): string {
-  if (
-    typeof value !== 'string' ||
-    !/^(?:0|1|2)(?:\.(?:0|[1-9]\d*)){2,}$/.test(value.trim())
-  ) {
+  if (typeof value !== 'string' || !/^(?:0|1|2)(?:\.(?:0|[1-9]\d*)){2,}$/.test(value.trim())) {
     throw new Error(field + ' must be a numeric OID.');
   }
   return value.trim();
@@ -315,7 +309,9 @@ function parseRoutes(
       ...new Set(
         value.map((candidate) => {
           if (typeof candidate !== 'string' || !connectorIds.has(candidate)) {
-            throw new Error('Notification route references unknown connector: ' + String(candidate));
+            throw new Error(
+              'Notification route references unknown connector: ' + String(candidate),
+            );
           }
           return candidate;
         }),
@@ -354,15 +350,16 @@ export function readNotificationConfig(): NotificationRuntimeConfig {
   const connectors = connectorRaw.map(connectorConfig).filter((item) => item.enabled !== false);
   const ids = new Set<string>();
   for (const connector of connectors) {
-    if (ids.has(connector.id)) throw new Error('Duplicate notification connector id: ' + connector.id);
+    if (ids.has(connector.id))
+      throw new Error('Duplicate notification connector id: ' + connector.id);
     ids.add(connector.id);
   }
 
-  const routeRaw = parseJson(
-    'NOTIFICATION_ROUTES_JSON',
-    process.env.NOTIFICATION_ROUTES_JSON,
-    { CRITICAL: [], WARNING: [], INFO: [] },
-  );
+  const routeRaw = parseJson('NOTIFICATION_ROUTES_JSON', process.env.NOTIFICATION_ROUTES_JSON, {
+    CRITICAL: [],
+    WARNING: [],
+    INFO: [],
+  });
   const retryDelaysMs = (
     process.env.NOTIFICATION_RETRY_DELAYS_MS ?? '10000,30000,120000,300000,900000'
   )

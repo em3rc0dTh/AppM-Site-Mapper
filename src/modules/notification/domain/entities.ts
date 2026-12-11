@@ -1,23 +1,15 @@
-import type { AlarmOccurrence, AlarmSeverity, AlarmTransition } from '@/modules/alarm/domain/entities';
+import type {
+  AlarmOccurrence,
+  AlarmSeverity,
+  AlarmTransition,
+} from '@/modules/alarm/domain/entities';
 
-export type NotificationEventType =
-  | 'alarm.raised'
-  | 'alarm.acknowledged'
-  | 'alarm.cleared';
+export type NotificationEventType = 'alarm.raised' | 'alarm.acknowledged' | 'alarm.cleared';
 
-export type NotificationConnectorType =
-  | 'WEBHOOK'
-  | 'RELAY'
-  | 'SYSLOG'
-  | 'SMTP'
-  | 'SNMP_V2C';
+export type NotificationConnectorType = 'WEBHOOK' | 'RELAY' | 'SYSLOG' | 'SMTP' | 'SNMP_V2C';
 
 export type NotificationDeliveryState =
-  | 'PENDING'
-  | 'DISPATCHING'
-  | 'RETRYING'
-  | 'DELIVERED'
-  | 'FAILED';
+  'PENDING' | 'DISPATCHING' | 'RETRYING' | 'DELIVERED' | 'FAILED';
 
 export interface AlarmNotificationEvent {
   readonly id: string;
@@ -79,7 +71,11 @@ export function alarmNotificationEventFromTransition(
   const path = occurrence.targetPathSnapshot ?? [];
   const target = path.at(-1);
   const site = path.find((item) => item.kind === 'SITE')?.name;
-  const location = path.map((item) => item.name).filter(Boolean).join(' > ') || undefined;
+  const location =
+    path
+      .map((item) => item.name)
+      .filter(Boolean)
+      .join(' > ') || undefined;
   const numericEvidence = [...occurrence.evidenceRefs]
     .reverse()
     .find((item) => typeof item.value === 'number' && Number.isFinite(item.value));

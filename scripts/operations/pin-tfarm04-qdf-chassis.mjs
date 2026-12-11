@@ -63,9 +63,7 @@ try {
     );
 
     if (!device) {
-      throw new Error(
-        `${target.chassis} is not attached to expected BDFB device ${target.device}`,
-      );
+      throw new Error(`${target.chassis} is not attached to expected BDFB device ${target.device}`);
     }
 
     if (!Number.isSafeInteger(node.revision) || node.revision < 0) {

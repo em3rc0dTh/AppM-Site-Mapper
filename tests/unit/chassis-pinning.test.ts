@@ -71,18 +71,23 @@ describe('chassis-only pinning', () => {
 
     const chassisResult = await service.setPinned(chassis.id, true);
     expect(chassisResult.ok).toBe(true);
-    expect((await repository.getById(chassis.id))?.pinned).toBe(true);
+    const storedChassis = await repository.getById(chassis.id);
+    expect(storedChassis?.kind === 'EQUIPMENT' ? storedChassis.pinned : null).toBe(true);
 
     for (const id of [device.id, shelf.id, frame.id, panel.id, breaker.id]) {
       const result = await service.setPinned(id, true);
       expect(result).toEqual({ ok: false, error: 'PIN_TARGET_NOT_ALLOWED' });
-      expect((await repository.getById(id))?.pinned).toBe(false);
+      const stored = await repository.getById(id);
+      expect(
+        stored && (stored.kind === 'DEVICE' || stored.kind === 'EQUIPMENT') ? stored.pinned : null,
+      ).toBe(false);
     }
 
     const legacyShelf = { ...shelf, pinned: true };
     const cleanupRepository = new MemoryTopologyRepository([device, chassis, legacyShelf]);
     const cleanup = await new InventoryService(cleanupRepository).setPinned(legacyShelf.id, false);
     expect(cleanup.ok).toBe(true);
-    expect((await cleanupRepository.getById(legacyShelf.id))?.pinned).toBe(false);
+    const cleanedShelf = await cleanupRepository.getById(legacyShelf.id);
+    expect(cleanedShelf?.kind === 'EQUIPMENT' ? cleanedShelf.pinned : null).toBe(false);
   });
 });

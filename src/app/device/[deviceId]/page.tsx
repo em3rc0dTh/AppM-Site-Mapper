@@ -513,7 +513,7 @@ export default async function DevicePage({ params }: { params: Promise<{ deviceI
                     canReadTelemetry={canReadTelemetry}
                     overview={
                       <div className="front01-equipment-operation-overview">
-                        <ContextPin entityId={node.id} />
+                        {node.equipmentType === 'CHASSIS' ? {node.equipmentType === 'CHASSIS' ?  : null} : null}
                         <dl className="front01-equipment-quick-summary">
                           <div>
                             <dt>{t('type')}</dt>

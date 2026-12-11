@@ -7,6 +7,8 @@ on:
       - 'feat/modbus-tcp-site-mapper-sidecar'
       - 'feat/full-power-trace-access-ports'
     paths:
+      - 'package.json'
+      - 'package-lock.json'
       - 'scripts/ci/http-operational-journey.mjs'
       - 'scripts/ci/mk1-adversarial-http.mjs'
       - 'scripts/ci/http-operational-restart.mjs'
@@ -29,6 +31,8 @@ on:
       - 'scripts/ci/modbus-tcp-operational.mjs'
   pull_request:
     paths:
+      - 'package.json'
+      - 'package-lock.json'
       - '.github/uat-verification.json'
       - '.github/workflows/operational-http-e2e.yml'
       - 'docker-compose.telemetry.yml'

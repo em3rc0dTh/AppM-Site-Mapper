@@ -25,6 +25,7 @@ import {
   guidedDefaultEquipmentType,
   guidedEquipmentCreationProfile,
 } from './guided-equipment-creation';
+import { DEFAULT_EQUIPMENT_PRESENTATION } from '@/modules/topology/domain/equipment-presentation';
 import type { CompositionBreakerBinding } from '@/modules/telemetry/domain/composition-breaker-telemetry';
 import type { PortConnectionView } from '@/modules/power/domain/port-connection-view';
 
@@ -74,6 +75,9 @@ export function EquipmentCompositionEditor({
   const [showFullComposition, setShowFullComposition] = useState(false);
   const [showPositionEditor, setShowPositionEditor] = useState(false);
   const [configurationOpen, setConfigurationOpen] = useState(false);
+  const [configurationType, setConfigurationType] = useState<EquipmentType>(
+    equipment.equipmentType,
+  );
   const [configurationMode, setConfigurationMode] = useState<EquipmentChildMode>(
     equipment.childMode,
   );
@@ -136,14 +140,19 @@ export function EquipmentCompositionEditor({
   const isActive = equipment.lifecycle === 'ACTIVE';
 
   function compositionFromForm(form: FormData) {
+    const direction = form.get('presentationDirection');
+    const maxPerLine = form.get('presentationMaxPerLine');
+    const visibility = form.get('presentationVisibility');
     return {
-      direction: String(form.get('presentationDirection') ?? 'ROW') as 'ROW' | 'COLUMN',
+      direction: direction === 'COLUMN' ? ('COLUMN' as const) : ('ROW' as const),
       maxPerLine:
-        form.get('presentationMaxPerLine') === 'auto'
+        maxPerLine === null || maxPerLine === '' || maxPerLine === 'auto'
           ? null
-          : Number(form.get('presentationMaxPerLine') ?? 2),
-      childrenVisibility: String(form.get('presentationVisibility') ?? 'AUTO') as
-        'AUTO' | 'INLINE' | 'SUMMARY',
+          : Number(maxPerLine),
+      childrenVisibility:
+        visibility === 'INLINE' || visibility === 'SUMMARY'
+          ? visibility
+          : ('AUTO' as const),
     };
   }
 
@@ -185,13 +194,15 @@ export function EquipmentCompositionEditor({
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           action: 'configure-equipment',
-          equipmentType: String(form.get('equipmentType') ?? equipment.equipmentType),
+          equipmentType: configurationType,
           childMode: configurationMode,
-          presentation: {
-            direction: layoutDirection,
-            maxPerLine: maxPerLine === 'auto' ? null : Number(maxPerLine),
-            childrenVisibility,
-          },
+          presentation: guidedEquipmentCreationProfile(configurationType).supportsPresentationLayout
+            ? {
+                direction: layoutDirection,
+                maxPerLine: maxPerLine === 'auto' ? null : Number(maxPerLine),
+                childrenVisibility,
+              }
+            : DEFAULT_EQUIPMENT_PRESENTATION,
           childCapacity:
             configurationMode === 'POSITIONAL' ? Number(form.get('childCapacity')) : undefined,
           telemetryPointPrefix: String(form.get('telemetryPointPrefix') ?? ''),
@@ -305,6 +316,7 @@ export function EquipmentCompositionEditor({
     }
   }
 
+  const configurationProfile = guidedEquipmentCreationProfile(configurationType);
   const guidedProfile = guidedEquipmentCreationProfile(oneOffType);
   const visibleCount = equipment.children.length;
   const displayPolicy = equipment.presentation?.childrenVisibility ?? 'AUTO';
@@ -348,7 +360,11 @@ export function EquipmentCompositionEditor({
                   <button
                     type="button"
                     onClick={() => {
-                      setConfigurationMode(equipment.childMode);
+                      const profile = guidedEquipmentCreationProfile(equipment.equipmentType);
+                      setConfigurationType(equipment.equipmentType);
+                      setConfigurationMode(
+                        profile.configurableChildMode ? equipment.childMode : profile.childMode,
+                      );
                       setLayoutDirection(equipment.presentation?.direction ?? 'ROW');
                       setMaxPerLine(equipment.presentation?.maxPerLine?.toString() ?? 'auto');
                       setChildrenVisibility(equipment.presentation?.childrenVisibility ?? 'AUTO');
@@ -378,7 +394,16 @@ export function EquipmentCompositionEditor({
           </p>
           <label>
             {t('equipmentType')}
-            <select name="equipmentType" defaultValue={equipment.equipmentType}>
+            <select
+              name="equipmentType"
+              value={configurationType}
+              onChange={(event) => {
+                const nextType = event.target.value as EquipmentType;
+                const profile = guidedEquipmentCreationProfile(nextType);
+                setConfigurationType(nextType);
+                if (!profile.configurableChildMode) setConfigurationMode(profile.childMode);
+              }}
+            >
               {EQUIPMENT_TYPES.map((type) => (
                 <option key={type} value={type}>
                   {label(type)}
@@ -454,18 +479,23 @@ export function EquipmentCompositionEditor({
               )}
             </fieldset>
           ) : null}
-          <label>
-            {t('childMode')}
-            <select
-              name="childMode"
-              value={configurationMode}
-              onChange={(event) => setConfigurationMode(event.target.value as EquipmentChildMode)}
-            >
-              <option value="DYNAMIC">{t('dynamic')}</option>
-              <option value="POSITIONAL">{t('positional')}</option>
-            </select>
-          </label>
-          {configurationMode === 'POSITIONAL' ? (
+          {configurationProfile.configurableChildMode ? (
+            <label>
+              {t('childMode')}
+              <select
+                name="childMode"
+                value={configurationMode}
+                onChange={(event) =>
+                  setConfigurationMode(event.target.value as EquipmentChildMode)
+                }
+              >
+                <option value="DYNAMIC">{t('dynamic')}</option>
+                <option value="POSITIONAL">{t('positional')}</option>
+              </select>
+            </label>
+          ) : null}
+          {configurationProfile.supportsPresentationLayout &&
+          configurationMode === 'POSITIONAL' ? (
             <label>
               {t('childSlots')}
               <input
@@ -482,43 +512,50 @@ export function EquipmentCompositionEditor({
               />
             </label>
           ) : null}
-          {configurationMode === 'POSITIONAL'
+          {configurationProfile.supportsTelemetryPrefix &&
+          configurationMode === 'POSITIONAL'
             ? telemetryPrefixField(equipment.telemetryPointPrefix ?? '')
             : null}
-          <label>
-            {t('direction')}
-            <select
-              value={layoutDirection}
-              onChange={(event) => setLayoutDirection(event.target.value as 'ROW' | 'COLUMN')}
-            >
-              <option value="ROW">{t('row')}</option>
-              <option value="COLUMN">{t('column')}</option>
-            </select>
-          </label>
-          <label>
-            {t('maxPerLine')}
-            <select value={maxPerLine} onChange={(event) => setMaxPerLine(event.target.value)}>
-              <option value="auto">{t('auto')}</option>
-              {Array.from({ length: 256 }, (_, index) => index + 1).map((amount) => (
-                <option key={amount} value={amount}>
-                  {amount}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            {t('childDisplay')}
-            <select
-              value={childrenVisibility}
-              onChange={(event) =>
-                setChildrenVisibility(event.target.value as 'AUTO' | 'INLINE' | 'SUMMARY')
-              }
-            >
-              <option value="AUTO">{t('auto')}</option>
-              <option value="INLINE">{t('inline')}</option>
-              <option value="SUMMARY">{t('summary')}</option>
-            </select>
-          </label>
+          {configurationProfile.supportsPresentationLayout ? (
+            <>
+              <label>
+                {t('direction')}
+                <select
+                  value={layoutDirection}
+                  onChange={(event) =>
+                    setLayoutDirection(event.target.value as 'ROW' | 'COLUMN')
+                  }
+                >
+                  <option value="ROW">{t('row')}</option>
+                  <option value="COLUMN">{t('column')}</option>
+                </select>
+              </label>
+              <label>
+                {t('maxPerLine')}
+                <select value={maxPerLine} onChange={(event) => setMaxPerLine(event.target.value)}>
+                  <option value="auto">{t('auto')}</option>
+                  {Array.from({ length: 256 }, (_, index) => index + 1).map((amount) => (
+                    <option key={amount} value={amount}>
+                      {amount}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                {t('childDisplay')}
+                <select
+                  value={childrenVisibility}
+                  onChange={(event) =>
+                    setChildrenVisibility(event.target.value as 'AUTO' | 'INLINE' | 'SUMMARY')
+                  }
+                >
+                  <option value="AUTO">{t('auto')}</option>
+                  <option value="INLINE">{t('inline')}</option>
+                  <option value="SUMMARY">{t('summary')}</option>
+                </select>
+              </label>
+            </>
+          ) : null}
           <button type="submit" disabled={busy}>
             {busy ? t('saving') : t('save')}
           </button>
@@ -828,4 +865,3 @@ export function EquipmentCompositionEditor({
     </section>
   );
 }
-

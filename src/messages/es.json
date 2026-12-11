@@ -2716,6 +2716,8 @@
     "confirmError": "Confirma la fuente verificada y la referencia de evidencia antes de guardar.",
     "saving": "Guardando…",
     "save": "Guardar límites",
+    "removePolicy": "Quitar política de alarma",
+    "removePolicyConfirm": "¿Quitar la política de sobrecorriente de este breaker? Se conservarán el rating nominal y la evidencia documental, y cualquier alarma activa de sobrecorriente será resuelta.",
     "statusLabel": "Estado de los límites",
     "policyDisabledShort": "Política deshabilitada",
     "policyNewShort": "Sin política",

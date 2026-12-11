@@ -40,7 +40,7 @@ export default async function WorkspacePage() {
   const latest = (await getTelemetryRuntime()).service.snapshot();
   const pinnedNodes = (
     await Promise.all(context.pinned.map((id) => topologyRepo.getById(id)))
-  ).filter((node) => isOperationallyVisible(node) && isChassisPinTarget(node));
+  ).filter((node) => isChassisPinTarget(node) && isOperationallyVisible(node));
 
   // A pinned BDFB chassis is a physical component of a Device. Direct Access
   // opens the Device's physical view; Equipment Composition remains accessible

@@ -13,6 +13,7 @@ export interface GuidedEquipmentCreationProfile {
   readonly configurableChildMode: boolean;
   readonly requiresChildCapacity: boolean;
   readonly supportsTelemetryPrefix: boolean;
+  readonly supportsPresentationLayout: boolean;
   readonly identityFields: readonly GuidedEquipmentIdentityField[];
 }
 
@@ -41,6 +42,7 @@ export function guidedEquipmentCreationProfile(
         configurableChildMode: false,
         requiresChildCapacity: false,
         supportsTelemetryPrefix: false,
+        supportsPresentationLayout: false,
         identityFields: [],
       };
     case 'PANEL':
@@ -49,15 +51,25 @@ export function guidedEquipmentCreationProfile(
         configurableChildMode: false,
         requiresChildCapacity: true,
         supportsTelemetryPrefix: true,
+        supportsPresentationLayout: true,
         identityFields: HARDWARE_IDENTITY_WITHOUT_SERIAL,
       };
     case 'FRAME':
+      return {
+        childMode: 'DYNAMIC',
+        configurableChildMode: false,
+        requiresChildCapacity: false,
+        supportsTelemetryPrefix: false,
+        supportsPresentationLayout: true,
+        identityFields: HARDWARE_IDENTITY_WITHOUT_SERIAL,
+      };
     case 'FAN':
       return {
         childMode: 'DYNAMIC',
         configurableChildMode: false,
         requiresChildCapacity: false,
         supportsTelemetryPrefix: false,
+        supportsPresentationLayout: false,
         identityFields: HARDWARE_IDENTITY_WITHOUT_SERIAL,
       };
     case 'CUSTOM':
@@ -66,21 +78,39 @@ export function guidedEquipmentCreationProfile(
         configurableChildMode: true,
         requiresChildCapacity: false,
         supportsTelemetryPrefix: true,
+        supportsPresentationLayout: true,
         identityFields: [...FULL_HARDWARE_IDENTITY, 'aliases'],
       };
     case 'CHASSIS':
     case 'SHELF':
     case 'SUB_SHELF':
+      return {
+        childMode: 'DYNAMIC',
+        configurableChildMode: false,
+        requiresChildCapacity: false,
+        supportsTelemetryPrefix: false,
+        supportsPresentationLayout: true,
+        identityFields: FULL_HARDWARE_IDENTITY,
+      };
     case 'POWER_SUPPLY':
-    case 'POWER_MODULE':
     case 'CONTROLLER_BOARD':
     case 'NETWORK_BOARD':
+      return {
+        childMode: 'DYNAMIC',
+        configurableChildMode: false,
+        requiresChildCapacity: false,
+        supportsTelemetryPrefix: false,
+        supportsPresentationLayout: true,
+        identityFields: FULL_HARDWARE_IDENTITY,
+      };
+    case 'POWER_MODULE':
     case 'PLUGGABLE_MODULE':
       return {
         childMode: 'DYNAMIC',
         configurableChildMode: false,
         requiresChildCapacity: false,
         supportsTelemetryPrefix: false,
+        supportsPresentationLayout: false,
         identityFields: FULL_HARDWARE_IDENTITY,
       };
   }
@@ -92,4 +122,3 @@ export function guidedDefaultEquipmentType(
   if (permissibleTypes.includes('CUSTOM')) return 'CUSTOM';
   return permissibleTypes[0] ?? 'CUSTOM';
 }
-

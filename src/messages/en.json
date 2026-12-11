@@ -2716,6 +2716,8 @@
     "confirmError": "Confirm the verified source and evidence reference before saving.",
     "saving": "Saving…",
     "save": "Save limits",
+    "removePolicy": "Remove alarm policy",
+    "removePolicyConfirm": "Remove the overcurrent alarm policy from this breaker? The nominal rating and documentary evidence will be preserved, and any active overcurrent alarm will be resolved.",
     "statusLabel": "Limit status",
     "policyDisabledShort": "Policy disabled",
     "policyNewShort": "No policy",

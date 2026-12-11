@@ -1,9 +1,8 @@
+[Reading 254 lines from start (total: 254 lines, 0 remaining)]
+
 /** S01 — canonical breaker protection settings, not SNMP shunt capacity. */
 export type BreakerRatingSource =
-  | 'PROVISIONAL_STANDARD'
-  | 'FIELD_SURVEY'
-  | 'MANUFACTURER'
-  | 'CUSTOMER_DOCUMENT';
+  'PROVISIONAL_STANDARD' | 'FIELD_SURVEY' | 'MANUFACTURER' | 'CUSTOMER_DOCUMENT';
 
 export interface BreakerRatingProvenance {
   readonly source: BreakerRatingSource;
@@ -255,3 +254,5 @@ export function readBreakerProtection(
     updatedBy: typeof stored.updatedBy === 'string' ? stored.updatedBy : '',
   };
 }
+
+[executed on device: TFARM04 (41aaa2a2-45b1-4e70-8348-0c4d0abdd30e)]

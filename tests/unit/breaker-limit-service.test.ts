@@ -120,6 +120,8 @@ function fixture({
     : [];
   const policies: RecordDocument[] = [];
   const events: RecordDocument[] = [];
+  const occurrences: RecordDocument[] = [];
+  const transitions: RecordDocument[] = [];
   function matches(record: RecordDocument, query: RecordDocument): boolean {
     return Object.entries(query).every(([key, expected]) => {
       if (typeof expected === 'object' && expected !== null && '$exists' in expected) {
@@ -138,7 +140,11 @@ function fixture({
             ? policies
             : name === 'breaker_limit_events'
               ? events
-              : [];
+              : name === 'alarm_occurrences'
+                ? occurrences
+                : name === 'alarm_transitions'
+                  ? transitions
+                  : [];
     return {
       findOne: async (query: RecordDocument) => records.find((row) => matches(row, query)) ?? null,
       find: (query: RecordDocument) => {
@@ -153,10 +159,13 @@ function fixture({
         };
         return cursor;
       },
-      updateOne: async (query: RecordDocument, update: { $set: RecordDocument }) => {
+      updateOne: async (
+        query: RecordDocument,
+        update: { $set?: RecordDocument; $unset?: RecordDocument },
+      ) => {
         const record = records.find((row) => matches(row, query));
         if (!record) return { matchedCount: 0 };
-        for (const [key, value] of Object.entries(update.$set)) {
+        for (const [key, value] of Object.entries(update.$set ?? {})) {
           const parts = key.split('.');
           let current = record;
           for (const part of parts.slice(0, -1)) {
@@ -165,7 +174,25 @@ function fixture({
           }
           current[parts.at(-1)!] = value;
         }
+        for (const key of Object.keys(update.$unset ?? {})) {
+          const parts = key.split('.');
+          let current = record;
+          for (const part of parts.slice(0, -1)) {
+            if (!current[part] || typeof current[part] !== 'object') {
+              current = {};
+              break;
+            }
+            current = current[part];
+          }
+          delete current[parts.at(-1)!];
+        }
         return { matchedCount: 1 };
+      },
+      deleteOne: async (query: RecordDocument) => {
+        const index = records.findIndex((row) => matches(row, query));
+        if (index < 0) return { deletedCount: 0 };
+        records.splice(index, 1);
+        return { deletedCount: 1 };
       },
       insertOne: async (record: RecordDocument) => {
         records.push(structuredClone(record));
@@ -179,6 +206,8 @@ function fixture({
     nodes,
     policies,
     events,
+    occurrences,
+    transitions,
   };
 }
 
@@ -301,6 +330,83 @@ describe('S01 breaker limit service', () => {
     });
   });
 
+  it('removes a temporary overcurrent policy while preserving documentary rating and resolving its active alarm', async () => {
+    const context = fixture({ legacyRating: true });
+
+    const commissioned = await context.service.patch(
+      'breaker-1',
+      {
+        expectedRevision: 1,
+        changes: {
+          assertAboveA: 5,
+          clearBelowA: 0.2,
+        },
+      },
+      'matthew',
+    );
+    expect(commissioned.revision).toBe(2);
+    expect(context.policies).toHaveLength(1);
+
+    const policy = context.policies[0]!;
+    const correlationKey = ['breaker-1', 'OVERCURRENT', policy.sourceContext].join('|');
+    context.occurrences.push({
+      id: 'alarm-1',
+      targetType: 'EQUIPMENT',
+      targetId: 'breaker-1',
+      correlationKey,
+      lifecycle: 'ACTIVE',
+      lastObservedAt: createdAt,
+      updatedAt: createdAt,
+    });
+
+    const result = await context.service.removeOvercurrentPolicy(
+      'breaker-1',
+      { expectedRevision: 2 },
+      'matthew',
+    );
+
+    expect(result).toMatchObject({
+      revision: 3,
+      protection: null,
+      nominalRatingA: 60,
+      nominalProvenance: {
+        source: 'CUSTOMER_DOCUMENT',
+        verified: false,
+        reference: 'Lista de Equipos NUEVO QDF-2-4-5 mop ver.19.11.2026.xlsx',
+      },
+      policy: null,
+      policyEnabled: null,
+    });
+    expect(context.policies).toHaveLength(0);
+    expect(context.nodes.find((node) => node.id === 'breaker-1')?.attributes).toMatchObject({
+      ratedCurrentA: 60,
+      ratedCurrentProvenance: {
+        source: 'CUSTOMER_DOCUMENT',
+        verified: false,
+      },
+    });
+    expect(
+      context.nodes.find((node) => node.id === 'breaker-1')?.attributes?.breakerProtection,
+    ).toBeUndefined();
+    expect(context.occurrences[0]).toMatchObject({
+      id: 'alarm-1',
+      lifecycle: 'RESOLVED',
+    });
+    expect(context.transitions).toHaveLength(1);
+    expect(context.transitions[0]).toMatchObject({
+      alarmOccurrenceId: 'alarm-1',
+      fromState: 'ACTIVE',
+      toState: 'RESOLVED',
+      reason: 'POLICY_REMOVED',
+    });
+    expect(context.events.at(-1)).toMatchObject({
+      breakerId: 'breaker-1',
+      changedFields: ['overcurrentPolicy'],
+      after: null,
+      afterPolicy: null,
+    });
+  });
+
   it('rejects stale changes without writing a policy or audit', async () => {
     const context = fixture();
     await expect(context.service.update('breaker-1', settings(0), 'admin-1')).rejects.toThrow(
@@ -333,3 +439,4 @@ describe('S01 breaker limit service', () => {
     expect(context.events).toHaveLength(0);
   });
 });
+

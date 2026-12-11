@@ -145,6 +145,18 @@
   cursor: pointer;
 }
 
+.sm-breaker-limit-form .sm-breaker-remove-policy {
+  min-height: 36px;
+  border: 1px solid #c84b56;
+  border-radius: 5px;
+  padding: 8px 12px;
+  background: #fff;
+  color: #a9212e;
+  font-size: 0.8rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+
 .sm-breaker-limit-form button:disabled {
   opacity: 0.55;
   cursor: not-allowed;

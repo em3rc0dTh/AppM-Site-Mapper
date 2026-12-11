@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useTranslations } from 'next-intl';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 
 import { useAlarmSnapshot } from '@/components/alarm/use-alarm-snapshot';
 import { AlarmHistory } from '@/components/alarm/alarm-history';
@@ -20,6 +20,22 @@ function scopeName(alarm: AlarmOccurrenceView, kind: string): string {
   return alarm.path.find((item) => item.kind === kind)?.name ?? '';
 }
 
+type BrowserNotificationPermission = NotificationPermission | 'unsupported';
+
+function subscribeBrowserNotificationPermission(): () => void {
+  return () => undefined;
+}
+
+function getBrowserNotificationPermission(): BrowserNotificationPermission {
+  return typeof window !== 'undefined' && 'Notification' in window
+    ? Notification.permission
+    : 'unsupported';
+}
+
+function getServerBrowserNotificationPermission(): BrowserNotificationPermission {
+  return 'unsupported';
+}
+
 export function AlarmCenter() {
   const t = useTranslations('alarmUi.center');
   const tr = useTranslations('alarmRules');
@@ -31,6 +47,24 @@ export function AlarmCenter() {
   const [site, setSite] = useState('ALL');
   const [qdf, setQdf] = useState('ALL');
   const [search, setSearch] = useState('');
+  const nativeBrowserNotificationPermission = useSyncExternalStore(
+    subscribeBrowserNotificationPermission,
+    getBrowserNotificationPermission,
+    getServerBrowserNotificationPermission,
+  );
+  const [requestedBrowserNotificationPermission, setRequestedBrowserNotificationPermission] =
+    useState<BrowserNotificationPermission | null>(null);
+  const browserNotificationPermission =
+    requestedBrowserNotificationPermission ?? nativeBrowserNotificationPermission;
+
+  async function enableBrowserNotifications() {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setRequestedBrowserNotificationPermission('unsupported');
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    setRequestedBrowserNotificationPermission(permission);
+  }
 
   const sites = useMemo(
     () =>
@@ -88,6 +122,19 @@ export function AlarmCenter() {
         </div>
         <div className="sm-rule-center-actions">
           <Link href="/alarms/rules">{tr('alarmRules')}</Link>
+          {browserNotificationPermission !== 'unsupported' ? (
+            <button
+              type="button"
+              disabled={browserNotificationPermission !== 'default'}
+              onClick={() => void enableBrowserNotifications()}
+            >
+              {browserNotificationPermission === 'granted'
+                ? t('desktopNotificationsEnabled')
+                : browserNotificationPermission === 'denied'
+                  ? t('desktopNotificationsBlocked')
+                  : t('enableDesktopNotifications')}
+            </button>
+          ) : null}
           <button type="button" onClick={() => void refresh()}>
             {t('refresh')}
           </button>

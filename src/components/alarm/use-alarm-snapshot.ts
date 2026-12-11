@@ -38,6 +38,44 @@ let state: AlarmSnapshotState = INITIAL_STATE;
 let timer: ReturnType<typeof setInterval> | null = null;
 let inFlight: Promise<void> | null = null;
 const listeners = new Set<() => void>();
+let browserAlarmBaseline: Set<string> | null = null;
+
+function notifyNewBrowserAlarms(snapshot: AlarmSnapshot): void {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  const active = snapshot.occurrences.filter(
+    (item) =>
+      item.lifecycle === 'ACTIVE' &&
+      item.acknowledgement === 'UNACKNOWLEDGED' &&
+      (item.severity === 'CRITICAL' || item.severity === 'WARNING'),
+  );
+  const current = new Set(active.map((item) => item.id));
+  if (!browserAlarmBaseline) {
+    browserAlarmBaseline = current;
+    return;
+  }
+  if (Notification.permission !== 'granted') {
+    browserAlarmBaseline = current;
+    return;
+  }
+
+  for (const alarm of active) {
+    if (browserAlarmBaseline.has(alarm.id)) continue;
+    const source = alarm.path.at(-1)?.name ?? alarm.targetId;
+    const notification = new Notification('SiteMapper · ' + alarm.severity, {
+      body: alarm.name + ' · ' + source,
+      tag: 'sitemapper-alarm-' + alarm.id,
+      requireInteraction: alarm.severity === 'CRITICAL',
+    });
+    notification.onclick = () => {
+      window.focus();
+      window.location.assign(
+        new URL('/alarms/' + encodeURIComponent(alarm.id), window.location.origin).toString(),
+      );
+      notification.close();
+    };
+  }
+  browserAlarmBaseline = current;
+}
 
 function emit(next: AlarmSnapshotState): void {
   state = next;
@@ -52,8 +90,10 @@ async function refreshSharedSnapshot(): Promise<void> {
       // occurrences. Rollups are still computed from ACTIVE occurrences only.
       const response = await fetch('/api/alarms?includeResolved=true', { cache: 'no-store' });
       if (!response.ok) throw new Error('ALARM_STATUS_UNAVAILABLE');
+      const snapshot = (await response.json()) as AlarmSnapshot;
+      notifyNewBrowserAlarms(snapshot);
       emit({
-        snapshot: (await response.json()) as AlarmSnapshot,
+        snapshot,
         loading: false,
         error: null,
       });

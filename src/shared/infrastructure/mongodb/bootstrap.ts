@@ -246,6 +246,26 @@ export async function ensurePersistenceIndexes(database: Db): Promise<void> {
     ),
   ]);
 
+  const notificationDeliveries = database.collection('notification_deliveries');
+  await Promise.all([
+    notificationDeliveries.createIndex(
+      { id: 1 },
+      { unique: true, name: 'uq_notification_delivery_id' },
+    ),
+    notificationDeliveries.createIndex(
+      { eventId: 1, connectorId: 1 },
+      { unique: true, name: 'uq_notification_event_connector' },
+    ),
+    notificationDeliveries.createIndex(
+      { state: 1, nextAttemptAt: 1 },
+      { name: 'ix_notification_delivery_due' },
+    ),
+    notificationDeliveries.createIndex(
+      { createdAt: -1 },
+      { name: 'ix_notification_delivery_created_at' },
+    ),
+  ]);
+
   const users = database.collection('users');
   await Promise.all([
     users.createIndex({ id: 1 }, { unique: true, name: 'uq_user_id' }),

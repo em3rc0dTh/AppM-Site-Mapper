@@ -282,7 +282,7 @@ describe('MK1 system golden path', () => {
     ).toBe(true);
 
     const inventory = new InventoryService(topologyRepository);
-    requireSuccess(await inventory.setPinned(bdfb.id, true));
+    requireSuccess(await inventory.setPinned(chassis.id, true));
     requireSuccess(await inventory.setPinned(loadEquipment.id, true));
 
     const powerRepository = new MemoryPowerRepository();
@@ -343,7 +343,10 @@ describe('MK1 system golden path', () => {
 
     const workspace = await new WorkspaceService(topologyRepository, powerRepository).getSnapshot();
     expect(workspace.navigation).toHaveLength(1);
-    expect(workspace.pinned.map((item) => item.kind).sort()).toEqual(['DEVICE', 'EQUIPMENT']);
+    expect(workspace.pinned.map((item) => item.kind).sort()).toEqual(['EQUIPMENT', 'EQUIPMENT']);
+    expect(workspace.pinned.map((item) => item.id).sort()).toEqual(
+      [chassis.id, loadEquipment.id].sort(),
+    );
     expect(workspace.bdfb).toEqual([
       expect.objectContaining({
         deviceId: bdfb.id,

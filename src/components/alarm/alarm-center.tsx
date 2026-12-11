@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useTranslations } from 'next-intl';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { useAlarmSnapshot } from '@/components/alarm/use-alarm-snapshot';
 import { AlarmHistory } from '@/components/alarm/alarm-history';
@@ -31,6 +31,23 @@ export function AlarmCenter() {
   const [site, setSite] = useState('ALL');
   const [qdf, setQdf] = useState('ALL');
   const [search, setSearch] = useState('');
+  const [browserNotificationPermission, setBrowserNotificationPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >('unsupported');
+
+  useEffect(() => {
+    setBrowserNotificationPermission(
+      typeof window !== 'undefined' && 'Notification' in window
+        ? Notification.permission
+        : 'unsupported',
+    );
+  }, []);
+
+  async function enableBrowserNotifications() {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    const permission = await Notification.requestPermission();
+    setBrowserNotificationPermission(permission);
+  }
 
   const sites = useMemo(
     () =>
@@ -88,6 +105,19 @@ export function AlarmCenter() {
         </div>
         <div className="sm-rule-center-actions">
           <Link href="/alarms/rules">{tr('alarmRules')}</Link>
+          {browserNotificationPermission !== 'unsupported' ? (
+            <button
+              type="button"
+              disabled={browserNotificationPermission !== 'default'}
+              onClick={() => void enableBrowserNotifications()}
+            >
+              {browserNotificationPermission === 'granted'
+                ? t('desktopNotificationsEnabled')
+                : browserNotificationPermission === 'denied'
+                  ? t('desktopNotificationsBlocked')
+                  : t('enableDesktopNotifications')}
+            </button>
+          ) : null}
           <button type="button" onClick={() => void refresh()}>
             {t('refresh')}
           </button>

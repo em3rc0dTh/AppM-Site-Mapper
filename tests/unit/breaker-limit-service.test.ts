@@ -38,7 +38,12 @@ type RecordDocument = Record<string, any>;
 function fixture({
   bound = true,
   protectedRating = false,
-}: Readonly<{ bound?: boolean; protectedRating?: boolean }> = {}) {
+  legacyRating = false,
+}: Readonly<{
+  bound?: boolean;
+  protectedRating?: boolean;
+  legacyRating?: boolean;
+}> = {}) {
   const nodes: RecordDocument[] = [
     {
       id: 'bdfb',
@@ -75,7 +80,16 @@ function fixture({
               updatedBy: 'commissioner',
             },
           }
-        : {},
+        : legacyRating
+          ? {
+              ratedCurrentA: 60,
+              ratedCurrentProvenance: {
+                source: 'CUSTOMER_DOCUMENT',
+                verified: false,
+                reference: 'Lista de Equipos NUEVO QDF-2-4-5 mop ver.19.11.2026.xlsx',
+              },
+            }
+          : {},
     },
     {
       id: 'breaker-2',
@@ -186,6 +200,65 @@ describe('S01 breaker limit service', () => {
       after: { ratedCurrentA: 20 },
     });
     expect(await context.service.history('breaker-1')).toHaveLength(1);
+  });
+
+  it('versions a threshold-only change while preserving documentary rating provenance', async () => {
+    const context = fixture({ legacyRating: true });
+
+    const result = await context.service.patch(
+      'breaker-1',
+      {
+        expectedRevision: 1,
+        changes: {
+          assertAboveA: 45,
+          clearBelowA: 40,
+        },
+      },
+      'matthew',
+    );
+
+    expect(result.revision).toBe(2);
+    expect(result.protection).toMatchObject({
+      ratedCurrentA: 60,
+      assertAboveA: 45,
+      clearBelowA: 40,
+      provenance: {
+        source: 'CUSTOMER_DOCUMENT',
+        verified: false,
+        reference: 'Lista de Equipos NUEVO QDF-2-4-5 mop ver.19.11.2026.xlsx',
+      },
+    });
+    expect(context.nodes.find((node) => node.id === 'breaker-1')?.attributes).toMatchObject({
+      ratedCurrentA: 60,
+      ratedCurrentProvenance: {
+        source: 'CUSTOMER_DOCUMENT',
+        verified: false,
+      },
+      breakerProtection: {
+        ratedCurrentA: 60,
+        assertAboveA: 45,
+        clearBelowA: 40,
+      },
+    });
+    expect(context.policies).toHaveLength(1);
+    expect(context.policies[0]).toMatchObject({
+      overcurrent: { assertAboveA: 45, clearBelowA: 40 },
+    });
+    expect(context.events).toHaveLength(1);
+    expect(context.events[0]).toMatchObject({
+      breakerId: 'breaker-1',
+      actorId: 'matthew',
+      previousRevision: 1,
+      revision: 2,
+      changedFields: ['assertAboveA', 'clearBelowA'],
+      before: null,
+      after: {
+        ratedCurrentA: 60,
+        assertAboveA: 45,
+        clearBelowA: 40,
+        provenance: { source: 'CUSTOMER_DOCUMENT', verified: false },
+      },
+    });
   });
 
   it('preserves a disabled policy and records its previous alarm thresholds', async () => {

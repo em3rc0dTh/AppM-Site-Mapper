@@ -10,6 +10,7 @@ import {
   type BreakerProtection,
   type BreakerProtectionPatchInput,
   type BreakerProtectionPatchChanges,
+  type BreakerPolicyRemovalInput,
   type BreakerRatingProvenance,
 } from '@/modules/power/domain/breaker-protection';
 import { withIntegrityTransaction } from '@/shared/infrastructure/mongodb/integrity-transaction';
@@ -31,7 +32,7 @@ export interface BreakerLimitView {
   readonly policyEnabled: boolean | null;
 }
 
-type BreakerChangedField = keyof BreakerProtectionPatchChanges;
+type BreakerChangedField = keyof BreakerProtectionPatchChanges | 'overcurrentPolicy';
 
 type BreakerLimitEvent = {
   readonly id: string;
@@ -44,9 +45,9 @@ type BreakerLimitEvent = {
   readonly revision: number;
   readonly changedFields: readonly BreakerChangedField[];
   readonly before: BreakerProtection | null;
-  readonly after: BreakerProtection;
+  readonly after: BreakerProtection | null;
   readonly beforePolicy: AlarmPolicy['overcurrent'] | null;
-  readonly afterPolicy: AlarmPolicy['overcurrent'];
+  readonly afterPolicy: AlarmPolicy['overcurrent'] | null;
   readonly policyId: string;
 };
 
@@ -351,6 +352,166 @@ export class BreakerLimitService {
         beforePolicy: policy?.overcurrent ?? null,
         afterPolicy: overcurrent,
         policyId,
+      };
+      await this.db
+        .collection<BreakerLimitEvent & Document>('breaker_limit_events')
+        .insertOne(event as OptionalUnlessRequiredId<BreakerLimitEvent & Document>, { session });
+    });
+    return this.get(id);
+  }
+
+  async removeOvercurrentPolicy(
+    id: string,
+    input: BreakerPolicyRemovalInput,
+    actorId: string,
+  ): Promise<BreakerLimitView> {
+    await withIntegrityTransaction(this.db, async (session) => {
+      const { breaker, panel, device } = await this.context(id, session);
+      const previousRevision = breaker.revision ?? 0;
+      if (previousRevision !== input.expectedRevision) throw new Error('BREAKER_STALE_WRITE');
+
+      const before = readBreakerProtection(breaker.attributes);
+      const rawLegacyRating = breaker.attributes?.ratedCurrentA;
+      if (rawLegacyRating !== undefined && !positive(rawLegacyRating)) {
+        throw new Error('BREAKER_EXISTING_RATING_INVALID');
+      }
+      const legacyRating = positive(rawLegacyRating) ? rawLegacyRating : null;
+      const legacyProvenance = readBreakerRatingProvenance(
+        breaker.attributes?.ratedCurrentProvenance,
+      );
+
+      const policies = this.db.collection<AlarmPolicy & Document>('alarm_policies');
+      const existing = await policies
+        .find(
+          {
+            targetType: 'EQUIPMENT',
+            targetId: id,
+            overcurrent: { $exists: true },
+          },
+          { session },
+        )
+        .toArray();
+      if (existing.length > 1) throw new Error('BREAKER_POLICY_AMBIGUOUS');
+      const policy = existing[0];
+
+      if (!policy && !before) return;
+
+      const now = new Date().toISOString();
+      const revision = previousRevision + 1;
+      const nodes = this.db.collection<TopologyNode & Document>('topology_nodes');
+      const revisionFilter =
+        breaker.revision === undefined
+          ? { revision: { $exists: false }, updatedAt: breaker.updatedAt }
+          : { revision: breaker.revision };
+
+      const ratingToPreserve = before?.ratedCurrentA ?? legacyRating;
+      const provenanceToPreserve = before?.provenance ?? legacyProvenance;
+      const setFields: Record<string, unknown> = {
+        revision,
+        updatedAt: now,
+        ...(ratingToPreserve !== null ? { 'attributes.ratedCurrentA': ratingToPreserve } : {}),
+        ...(provenanceToPreserve
+          ? { 'attributes.ratedCurrentProvenance': provenanceToPreserve }
+          : {}),
+      };
+
+      const result = await nodes.updateOne(
+        {
+          id,
+          kind: 'EQUIPMENT',
+          equipmentType: 'CIRCUIT_BREAKER',
+          lifecycle: 'ACTIVE',
+          ...revisionFilter,
+        },
+        {
+          $set: setFields,
+          $unset: { 'attributes.breakerProtection': '' },
+        },
+        { session },
+      );
+      if (result.matchedCount !== 1) throw new Error('BREAKER_STALE_WRITE');
+
+      if (policy) {
+        const metadataKeys = new Set([
+          '_id',
+          'id',
+          'targetType',
+          'targetId',
+          'sourceContext',
+          'sourceIdentity',
+          'enabled',
+          'createdAt',
+          'updatedAt',
+          'overcurrent',
+        ]);
+        const hasOtherRules = Object.keys(policy).some((key) => !metadataKeys.has(key));
+        if (hasOtherRules) {
+          const updated = await policies.updateOne(
+            { id: policy.id, updatedAt: policy.updatedAt },
+            { $unset: { overcurrent: '' }, $set: { updatedAt: now } },
+            { session },
+          );
+          if (updated.matchedCount !== 1) throw new Error('BREAKER_POLICY_STALE_WRITE');
+        } else {
+          const deleted = await policies.deleteOne(
+            { id: policy.id, updatedAt: policy.updatedAt },
+            { session },
+          );
+          if (deleted.deletedCount !== 1) throw new Error('BREAKER_POLICY_STALE_WRITE');
+        }
+      }
+
+      const sourceContext = policy?.sourceContext ?? CONTEXT_PREFIX + id;
+      const correlationKey = [id, 'OVERCURRENT', sourceContext].join('|');
+      const occurrences = this.db.collection('alarm_occurrences');
+      const active = await occurrences.findOne(
+        { correlationKey, lifecycle: 'ACTIVE' },
+        { session },
+      );
+      if (active && typeof active.id === 'string') {
+        const resolved = await occurrences.updateOne(
+          { id: active.id, lifecycle: 'ACTIVE' },
+          {
+            $set: {
+              lifecycle: 'RESOLVED',
+              resolvedAt: now,
+              lastObservedAt: now,
+              updatedAt: now,
+            },
+          },
+          { session },
+        );
+        if (resolved.matchedCount === 1) {
+          await this.db.collection('alarm_transitions').insertOne(
+            {
+              id: randomUUID(),
+              alarmOccurrenceId: active.id,
+              fromState: 'ACTIVE',
+              toState: 'RESOLVED',
+              occurredAt: now,
+              reason: 'POLICY_REMOVED',
+              evidenceRefs: [],
+            },
+            { session },
+          );
+        }
+      }
+
+      const event: BreakerLimitEvent = {
+        id: randomUUID(),
+        breakerId: id,
+        deviceId: device.id,
+        panelId: panel.id,
+        actorId,
+        occurredAt: now,
+        previousRevision,
+        revision,
+        changedFields: ['overcurrentPolicy'],
+        before,
+        after: null,
+        beforePolicy: policy?.overcurrent ?? null,
+        afterPolicy: null,
+        policyId: policy?.id ?? CONTEXT_PREFIX + id,
       };
       await this.db
         .collection<BreakerLimitEvent & Document>('breaker_limit_events')

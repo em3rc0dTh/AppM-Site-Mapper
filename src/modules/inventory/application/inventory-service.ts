@@ -68,7 +68,7 @@ export class InventoryService {
     if (node.kind !== 'DEVICE' && node.kind !== 'EQUIPMENT') {
       return failure('NOT_INVENTORY_ITEM');
     }
-    if (!isChassisPinTarget(node)) return failure('PIN_TARGET_NOT_ALLOWED');
+    if (pinned && !isChassisPinTarget(node)) return failure('PIN_TARGET_NOT_ALLOWED');
 
     const updated: InventoryItem = { ...node, pinned, updatedAt: nowIso() };
     if (!this.repository.commitLayout) return failure('ATOMIC_LAYOUT_STORAGE_REQUIRED');

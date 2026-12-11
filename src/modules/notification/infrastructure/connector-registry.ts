@@ -5,19 +5,26 @@ import { SyslogNotificationConnector } from '@/modules/notification/infrastructu
 import { WebhookNotificationConnector } from '@/modules/notification/infrastructure/connectors/webhook-connector';
 import type { NotificationConnectorConfig } from '@/modules/notification/infrastructure/notification-config';
 
+function connectorFromConfig(config: NotificationConnectorConfig): NotificationConnector {
+  switch (config.type) {
+    case 'WEBHOOK':
+    case 'RELAY':
+      return new WebhookNotificationConnector(config);
+    case 'SYSLOG':
+      return new SyslogNotificationConnector(config);
+    case 'SMTP':
+      return new SmtpNotificationConnector(config);
+    case 'SNMP_V2C':
+      return new SnmpV2cNotificationConnector(config);
+  }
+}
+
 export function createConnectorRegistry(
   configs: readonly NotificationConnectorConfig[],
 ): ReadonlyMap<string, NotificationConnector> {
   const connectors = new Map<string, NotificationConnector>();
   for (const config of configs) {
-    const connector: NotificationConnector =
-      config.type === 'WEBHOOK' || config.type === 'RELAY'
-        ? new WebhookNotificationConnector(config)
-        : config.type === 'SYSLOG'
-          ? new SyslogNotificationConnector(config)
-          : config.type === 'SMTP'
-            ? new SmtpNotificationConnector(config)
-            : new SnmpV2cNotificationConnector(config);
+    const connector = connectorFromConfig(config);
     connectors.set(connector.id, connector);
   }
   return connectors;

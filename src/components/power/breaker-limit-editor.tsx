@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type {
   BreakerProtection,
+  BreakerRatingProvenance,
   BreakerRatingSource,
 } from '@/modules/power/domain/breaker-protection';
 
@@ -15,25 +16,40 @@ interface LimitsView {
   revision: number;
   protection: BreakerProtection | null;
   nominalRatingA: number | null;
+  nominalProvenance: BreakerRatingProvenance | null;
   policy: { assertAboveA: number; clearBelowA: number } | null;
   canEdit: boolean;
   policyEnabled: boolean | null;
 }
+
 interface Event {
   id: string;
   actorId: string;
   occurredAt: string;
+  previousRevision?: number;
+  revision?: number;
+  changedFields?: readonly string[];
   before: BreakerProtection | null;
   after: BreakerProtection;
   beforePolicy: { assertAboveA: number; clearBelowA: number } | null;
   afterPolicy: { assertAboveA: number; clearBelowA: number };
 }
+
 const sourceOptions: readonly BreakerRatingSource[] = [
   'PROVISIONAL_STANDARD',
   'FIELD_SURVEY',
   'MANUFACTURER',
   'CUSTOMER_DOCUMENT',
 ];
+
+const provisionalProvenance: BreakerRatingProvenance = {
+  source: 'PROVISIONAL_STANDARD',
+  verified: false,
+};
+
+function effectiveProvenance(view: LimitsView): BreakerRatingProvenance {
+  return view.protection?.provenance ?? view.nominalProvenance ?? provisionalProvenance;
+}
 
 export function BreakerLimitEditor({
   breakerId,
@@ -65,6 +81,13 @@ export function BreakerLimitEditor({
   const titleRef = useRef<HTMLHeadingElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const prefix = `/api/power/breakers/${encodeURIComponent(breakerId)}/limits`;
+
+  const baselineProvenance = data ? effectiveProvenance(data) : provisionalProvenance;
+  const provenanceDirty =
+    data !== null &&
+    (source !== baselineProvenance.source ||
+      reference.trim() !== (baselineProvenance.reference ?? '') ||
+      verified !== baselineProvenance.verified);
 
   useEffect(() => {
     const previousFocus =
@@ -99,34 +122,39 @@ export function BreakerLimitEditor({
     }
   }
 
+  function loadForm(next: LimitsView) {
+    const provenance = effectiveProvenance(next);
+    setRating(String(next.protection?.ratedCurrentA ?? next.nominalRatingA ?? ''));
+    setAssertAt(String(next.protection?.assertAboveA ?? next.policy?.assertAboveA ?? ''));
+    setClearAt(String(next.protection?.clearBelowA ?? next.policy?.clearBelowA ?? ''));
+    setSource(provenance.source);
+    setReference(provenance.reference ?? '');
+    setVerified(provenance.verified);
+    setConfirmEvidence(false);
+  }
+
   useEffect(() => {
     let cancelled = false;
     titleRef.current?.focus();
     void Promise.all([
-      fetch(prefix, { cache: 'no-store' }).then(async (r) => {
-        const payload = await r.json();
-        if (!r.ok) throw new Error(payload.error ?? 'READ_FAILED');
+      fetch(prefix, { cache: 'no-store' }).then(async (response) => {
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error ?? 'READ_FAILED');
         return payload as LimitsView;
       }),
-      fetch(prefix + '/history', { cache: 'no-store' }).then(async (r) => {
-        if (!r.ok) return { history: [] as Event[] };
-        return r.json() as Promise<{ history: Event[] }>;
+      fetch(prefix + '/history', { cache: 'no-store' }).then(async (response) => {
+        if (!response.ok) return { history: [] as Event[] };
+        return response.json() as Promise<{ history: Event[] }>;
       }),
     ])
-      .then(([view, audit]) => {
+      .then(([next, audit]) => {
         if (cancelled) return;
-        setData(view);
+        setData(next);
         setHistory(audit.history ?? []);
-        setRating(String(view.protection?.ratedCurrentA ?? view.nominalRatingA ?? ''));
-        setAssertAt(String(view.protection?.assertAboveA ?? view.policy?.assertAboveA ?? ''));
-        setClearAt(String(view.protection?.clearBelowA ?? view.policy?.clearBelowA ?? ''));
-        setSource(view.protection?.provenance.source ?? 'PROVISIONAL_STANDARD');
-        setReference(view.protection?.provenance.reference ?? '');
-        setVerified(view.protection?.provenance.verified ?? false);
-        setConfirmEvidence(false);
+        loadForm(next);
       })
-      .catch((e) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : 'READ_FAILED');
+      .catch((caught) => {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : 'READ_FAILED');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -139,10 +167,43 @@ export function BreakerLimitEditor({
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!data?.canEdit || saving) return;
-    if (source !== 'PROVISIONAL_STANDARD' && (!reference.trim() || !confirmEvidence)) {
-      setError(t('confirmError'));
+
+    const nextRating = Number(rating);
+    const nextAssert = Number(assertAt);
+    const nextClear = Number(clearAt);
+    const previousRating = data.protection?.ratedCurrentA ?? data.nominalRatingA;
+    const previousAssert = data.protection?.assertAboveA ?? data.policy?.assertAboveA ?? null;
+    const previousClear = data.protection?.clearBelowA ?? data.policy?.clearBelowA ?? null;
+    const previousProvenance = effectiveProvenance(data);
+    const nextReference = reference.trim();
+
+    const changes: Record<string, unknown> = {};
+    if (nextRating !== previousRating) changes.ratedCurrentA = nextRating;
+    if (nextAssert !== previousAssert) changes.assertAboveA = nextAssert;
+    if (nextClear !== previousClear) changes.clearBelowA = nextClear;
+
+    const provenanceChanged =
+      source !== previousProvenance.source ||
+      nextReference !== (previousProvenance.reference ?? '') ||
+      verified !== previousProvenance.verified;
+
+    if (provenanceChanged) {
+      if (source !== 'PROVISIONAL_STANDARD' && (!nextReference || !confirmEvidence)) {
+        setError(t('confirmError'));
+        return;
+      }
+      changes.provenance = {
+        source,
+        verified: source !== 'PROVISIONAL_STANDARD',
+        ...(nextReference ? { reference: nextReference } : {}),
+      };
+    }
+
+    if (Object.keys(changes).length === 0) {
+      setError(null);
       return;
     }
+
     setSaving(true);
     setError(null);
     try {
@@ -150,25 +211,23 @@ export function BreakerLimitEditor({
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ratedCurrentA: Number(rating),
-          assertAboveA: Number(assertAt),
-          clearBelowA: Number(clearAt),
-          provenance: {
-            source,
-            verified,
-            ...(reference.trim() ? { reference: reference.trim() } : {}),
-          },
           expectedRevision: data.revision,
-          verificationConfirmed: source !== 'PROVISIONAL_STANDARD' && confirmEvidence,
+          changes,
+          ...(provenanceChanged && source !== 'PROVISIONAL_STANDARD'
+            ? { verificationConfirmed: confirmEvidence }
+            : {}),
         }),
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error ?? 'SAVE_FAILED');
-      setData({ ...payload, canEdit: data.canEdit } as LimitsView);
+
+      const next = { ...(payload as LimitsView), canEdit: data.canEdit };
+      setData(next);
+      loadForm(next);
       const audit = await fetch(prefix + '/history', { cache: 'no-store' });
       if (audit.ok) setHistory(((await audit.json()) as { history: Event[] }).history);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'SAVE_FAILED');
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'SAVE_FAILED');
     } finally {
       setSaving(false);
     }
@@ -178,8 +237,8 @@ export function BreakerLimitEditor({
     <div
       className="sm-breaker-limit-popover-layer"
       role="presentation"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
       }}
     >
       <section
@@ -227,8 +286,8 @@ export function BreakerLimitEditor({
                         ? t('policyNewShort')
                         : t('policyActiveShort')}
                   </span>
-                  <span data-tone={source === 'PROVISIONAL_STANDARD' ? 'provisional' : 'verified'}>
-                    {source === 'PROVISIONAL_STANDARD' ? t('provisionalShort') : t('verifiedShort')}
+                  <span data-tone={verified ? 'verified' : 'provisional'}>
+                    {verified ? t('verifiedShort') : t('provisionalShort')}
                   </span>
                 </div>
                 <form onSubmit={save} className="sm-breaker-limit-form">
@@ -242,7 +301,7 @@ export function BreakerLimitEditor({
                       required
                       value={rating}
                       disabled={!data.canEdit || saving}
-                      onChange={(e) => setRating(e.target.value)}
+                      onChange={(event) => setRating(event.target.value)}
                     />
                   </label>
                   <label>
@@ -255,7 +314,7 @@ export function BreakerLimitEditor({
                       required
                       value={assertAt}
                       disabled={!data.canEdit || saving}
-                      onChange={(e) => setAssertAt(e.target.value)}
+                      onChange={(event) => setAssertAt(event.target.value)}
                     />
                   </label>
                   <label>
@@ -268,7 +327,7 @@ export function BreakerLimitEditor({
                       required
                       value={clearAt}
                       disabled={!data.canEdit || saving}
-                      onChange={(e) => setClearAt(e.target.value)}
+                      onChange={(event) => setClearAt(event.target.value)}
                     />
                   </label>
                   <label>
@@ -276,16 +335,16 @@ export function BreakerLimitEditor({
                     <select
                       value={source}
                       disabled={!data.canEdit || saving}
-                      onChange={(e) => {
-                        const v = e.target.value as BreakerRatingSource;
-                        setSource(v);
-                        setVerified(v !== 'PROVISIONAL_STANDARD');
+                      onChange={(event) => {
+                        const next = event.target.value as BreakerRatingSource;
+                        setSource(next);
+                        setVerified(next !== 'PROVISIONAL_STANDARD');
                         setConfirmEvidence(false);
                       }}
                     >
-                      {sourceOptions.map((v) => (
-                        <option key={v} value={v}>
-                          {t(`sources.${v}`)}
+                      {sourceOptions.map((option) => (
+                        <option key={option} value={option}>
+                          {t(`sources.${option}`)}
                         </option>
                       ))}
                     </select>
@@ -300,18 +359,23 @@ export function BreakerLimitEditor({
                           value={reference}
                           required
                           disabled={!data.canEdit || saving}
-                          onChange={(e) => setReference(e.target.value)}
+                          onChange={(event) => {
+                            setReference(event.target.value);
+                            setConfirmEvidence(false);
+                          }}
                         />
                       </label>
-                      <label className="sm-breaker-confirm-evidence">
-                        <input
-                          type="checkbox"
-                          checked={confirmEvidence}
-                          disabled={!data.canEdit || saving}
-                          onChange={(e) => setConfirmEvidence(e.target.checked)}
-                        />
-                        {t('confirm')}
-                      </label>
+                      {provenanceDirty ? (
+                        <label className="sm-breaker-confirm-evidence">
+                          <input
+                            type="checkbox"
+                            checked={confirmEvidence}
+                            disabled={!data.canEdit || saving}
+                            onChange={(event) => setConfirmEvidence(event.target.checked)}
+                          />
+                          {t('confirm')}
+                        </label>
+                      ) : null}
                     </>
                   ) : null}
                   {error ? <p role="alert">{error}</p> : null}

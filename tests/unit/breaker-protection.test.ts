@@ -1,3 +1,5 @@
+[Reading 146 lines from start (total: 146 lines, 0 remaining)]
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -34,9 +36,9 @@ describe('S01 breaker protection contract', () => {
   });
 
   it('requires a non-empty partial change set', () => {
-    expect(() =>
-      parseBreakerProtectionPatchInput({ expectedRevision: 7, changes: {} }),
-    ).toThrow('INVALID_BREAKER_LIMITS');
+    expect(() => parseBreakerProtectionPatchInput({ expectedRevision: 7, changes: {} })).toThrow(
+      'INVALID_BREAKER_LIMITS',
+    );
   });
 
   it('rejects a rating that claims field verification without evidence', () => {
@@ -144,3 +146,5 @@ describe('S01 breaker protection contract', () => {
     });
   });
 });
+
+[executed on device: TFARM04 (41aaa2a2-45b1-4e70-8348-0c4d0abdd30e)]

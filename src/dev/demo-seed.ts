@@ -528,9 +528,6 @@ export async function seedDevelopmentDemo(
     'DEVICE',
   );
 
-  await inventory.setPinned(bdfb.id, true);
-  await inventory.setPinned(router.id, true);
-
   const demoBdfb = await ensureDemoBdfbEquipment(topologyRepository, topology, bdfb);
   const chassis = demoBdfb.chassis;
 
@@ -584,6 +581,9 @@ export async function seedDevelopmentDemo(
     clearanceTopU: 1,
     clearanceBottomU: 1,
   });
+
+  await inventory.setPinned(chassis.id, true);
+  await inventory.setPinned(routerEquipment.id, true);
 
   const power = new PowerService(topologyRepository, powerRepository);
   const activePaths = await powerRepository.listActive();

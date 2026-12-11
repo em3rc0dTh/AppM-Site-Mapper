@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  parseBreakerPolicyRemovalInput,
   parseBreakerProtectionInput,
   parseBreakerProtectionPatchInput,
   readBreakerProtection,
@@ -31,6 +32,15 @@ describe('S01 breaker protection contract', () => {
       expectedRevision: 7,
       changes: { assertAboveA: 45, clearBelowA: 40 },
     });
+  });
+
+  it('accepts an explicit versioned overcurrent-policy removal request', () => {
+    expect(parseBreakerPolicyRemovalInput({ expectedRevision: 7 })).toEqual({
+      expectedRevision: 7,
+    });
+    expect(() =>
+      parseBreakerPolicyRemovalInput({ expectedRevision: 7, tamper: true }),
+    ).toThrow('INVALID_BREAKER_LIMITS');
   });
 
   it('requires a non-empty partial change set', () => {

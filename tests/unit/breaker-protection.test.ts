@@ -1,7 +1,10 @@
+[Reading 146 lines from start (total: 146 lines, 0 remaining)]
+
 import { describe, expect, it } from 'vitest';
 
 import {
   parseBreakerProtectionInput,
+  parseBreakerProtectionPatchInput,
   readBreakerProtection,
 } from '@/modules/power/domain/breaker-protection';
 
@@ -19,6 +22,25 @@ describe('S01 breaker protection contract', () => {
   it('accepts a provisional rating and independent hysteresis', () => {
     expect(parseBreakerProtectionInput(input())).toMatchObject(input());
   });
+
+  it('accepts a threshold-only versioned patch without re-declaring rating provenance', () => {
+    expect(
+      parseBreakerProtectionPatchInput({
+        expectedRevision: 7,
+        changes: { assertAboveA: 45, clearBelowA: 40 },
+      }),
+    ).toEqual({
+      expectedRevision: 7,
+      changes: { assertAboveA: 45, clearBelowA: 40 },
+    });
+  });
+
+  it('requires a non-empty partial change set', () => {
+    expect(() => parseBreakerProtectionPatchInput({ expectedRevision: 7, changes: {} })).toThrow(
+      'INVALID_BREAKER_LIMITS',
+    );
+  });
+
   it('rejects a rating that claims field verification without evidence', () => {
     expect(() =>
       parseBreakerProtectionInput({
@@ -27,6 +49,7 @@ describe('S01 breaker protection contract', () => {
       }),
     ).toThrow('VERIFIED_RATING_REQUIRES_EVIDENCE');
   });
+
   it('accepts an evidenced, verified field rating', () => {
     expect(
       parseBreakerProtectionInput({
@@ -36,6 +59,7 @@ describe('S01 breaker protection contract', () => {
       }).provenance.verified,
     ).toBe(true);
   });
+
   it('refuses verified evidence without explicit operator confirmation', () => {
     expect(() =>
       parseBreakerProtectionInput({
@@ -44,6 +68,7 @@ describe('S01 breaker protection contract', () => {
       }),
     ).toThrow('VERIFIED_RATING_REQUIRES_CONFIRMATION');
   });
+
   it('never certifies a provisional standard', () => {
     expect(() =>
       parseBreakerProtectionInput({
@@ -52,6 +77,7 @@ describe('S01 breaker protection contract', () => {
       }),
     ).toThrow('PROVISIONAL_RATING_CANNOT_BE_VERIFIED');
   });
+
   it('requires a positive nominal breaker rating', () => {
     for (const invalid of [0, -1, NaN, Infinity]) {
       expect(() => parseBreakerProtectionInput({ ...input(), ratedCurrentA: invalid })).toThrow(
@@ -59,6 +85,7 @@ describe('S01 breaker protection contract', () => {
       );
     }
   });
+
   it('rejects invalid and equal hysteresis thresholds', () => {
     expect(() => parseBreakerProtectionInput({ ...input(), clearBelowA: 20 })).toThrow(
       'INVALID_BREAKER_HYSTERESIS',
@@ -67,6 +94,7 @@ describe('S01 breaker protection contract', () => {
       'INVALID_BREAKER_HYSTERESIS',
     );
   });
+
   it('rejects unknown fields or stale/noninteger revisions', () => {
     expect(() => parseBreakerProtectionInput({ ...input(), tamper: true })).toThrow(
       'INVALID_BREAKER_LIMITS',
@@ -75,6 +103,7 @@ describe('S01 breaker protection contract', () => {
       'INVALID_BREAKER_REVISION',
     );
   });
+
   it('reads canonical stored attributes and rejects malformed values', () => {
     const stored = {
       ...input(),
@@ -89,4 +118,33 @@ describe('S01 breaker protection contract', () => {
     });
     expect(readBreakerProtection({ breakerProtection: { ratedCurrentA: '20' } })).toBeNull();
   });
+
+  it('reads an inherited unverified customer-document rating without certifying it', () => {
+    expect(
+      readBreakerProtection({
+        breakerProtection: {
+          ratedCurrentA: 60,
+          assertAboveA: 45,
+          clearBelowA: 40,
+          provenance: {
+            source: 'CUSTOMER_DOCUMENT',
+            verified: false,
+            reference: 'Lista de Equipos NUEVO QDF-2-4-5 mop ver.19.11.2026.xlsx',
+          },
+          updatedAt: '2026-12-11T00:00:00Z',
+          updatedBy: 'matthew',
+        },
+      }),
+    ).toMatchObject({
+      ratedCurrentA: 60,
+      assertAboveA: 45,
+      clearBelowA: 40,
+      provenance: {
+        source: 'CUSTOMER_DOCUMENT',
+        verified: false,
+      },
+    });
+  });
 });
+
+[executed on device: TFARM04 (41aaa2a2-45b1-4e70-8348-0c4d0abdd30e)]

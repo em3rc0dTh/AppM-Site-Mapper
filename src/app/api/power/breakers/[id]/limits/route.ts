@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
 import { BreakerLimitService } from '@/modules/power/application/breaker-limit-service';
-import { parseBreakerProtectionInput } from '@/modules/power/domain/breaker-protection';
+import {
+  parseBreakerProtectionInput,
+  parseBreakerProtectionPatchInput,
+} from '@/modules/power/domain/breaker-protection';
 import { requirePermission } from '@/modules/identity/application/current-session';
 import { getPersistenceMode } from '@/modules/topology/infrastructure/topology-repository-factory';
 import { getMongoDatabase } from '@/shared/infrastructure/mongodb/client';
@@ -12,6 +15,7 @@ import {
 } from '@/shared/http/request-security';
 
 type Context = { params: Promise<{ id: string }> };
+
 function status(error: string): number {
   if (error === 'BREAKER_NOT_FOUND') return 404;
   if (
@@ -35,12 +39,15 @@ function status(error: string): number {
     return 422;
   return 500;
 }
+
 function publicCode(error: string): string {
   return status(error) === 500 ? 'BREAKER_LIMIT_INTERNAL_ERROR' : error;
 }
+
 function unavailable() {
   return NextResponse.json({ error: 'BREAKER_LIMITS_REQUIRE_PERSISTENT_STORAGE' }, { status: 503 });
 }
+
 export async function GET(_request: Request, context: Context) {
   const auth = await requirePermission('power:read');
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: 403 });
@@ -58,38 +65,52 @@ export async function GET(_request: Request, context: Context) {
     return NextResponse.json({ error: publicCode(code) }, { status: status(code) });
   }
 }
+
 export async function PATCH(request: Request, context: Context) {
   const auth = await requirePermission('power:write');
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: 403 });
-  if (!isSafeMutationRequest(request))
+  if (!isSafeMutationRequest(request)) {
     return NextResponse.json({ error: 'CROSS_SITE_MUTATION_REJECTED' }, { status: 403 });
+  }
   if (getPersistenceMode() !== 'mongodb') return unavailable();
-  const body = await readBoundedJson(request, { maxBytes: 4096, maxDepth: 4, maxNodes: 32 });
-  if (!body.ok)
+
+  const body = await readBoundedJson(request, { maxBytes: 4096, maxDepth: 5, maxNodes: 40 });
+  if (!body.ok) {
     return NextResponse.json({ error: body.error }, { status: jsonBodyErrorStatus(body.error) });
-  if (
-    !body.value ||
-    typeof body.value !== 'object' ||
-    Array.isArray(body.value) ||
-    !hasOnlyKeys(body.value as Record<string, unknown>, [
-      'ratedCurrentA',
-      'assertAboveA',
-      'clearBelowA',
-      'provenance',
-      'expectedRevision',
-      'verificationConfirmed',
-    ])
-  ) {
+  }
+  if (!body.value || typeof body.value !== 'object' || Array.isArray(body.value)) {
     return NextResponse.json({ error: 'INVALID_BREAKER_LIMITS' }, { status: 400 });
   }
+
+  const raw = body.value as Record<string, unknown>;
   try {
-    const input = parseBreakerProtectionInput(body.value);
     const { id } = await context.params;
-    const result = await new BreakerLimitService(await getMongoDatabase()).update(
-      id,
-      input,
-      auth.value.id,
-    );
+    const service = new BreakerLimitService(await getMongoDatabase());
+
+    if ('changes' in raw) {
+      if (!hasOnlyKeys(raw, ['expectedRevision', 'changes', 'verificationConfirmed'])) {
+        return NextResponse.json({ error: 'INVALID_BREAKER_LIMITS' }, { status: 400 });
+      }
+      const input = parseBreakerProtectionPatchInput(raw);
+      const result = await service.patch(id, input, auth.value.id);
+      return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    // Backward compatibility for already-deployed clients that still submit a complete snapshot.
+    if (
+      !hasOnlyKeys(raw, [
+        'ratedCurrentA',
+        'assertAboveA',
+        'clearBelowA',
+        'provenance',
+        'expectedRevision',
+        'verificationConfirmed',
+      ])
+    ) {
+      return NextResponse.json({ error: 'INVALID_BREAKER_LIMITS' }, { status: 400 });
+    }
+    const input = parseBreakerProtectionInput(raw);
+    const result = await service.update(id, input, auth.value.id);
     return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     const code = error instanceof Error ? error.message : 'BREAKER_LIMIT_WRITE_FAILED';

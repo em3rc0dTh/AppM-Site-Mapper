@@ -36,7 +36,15 @@ describe('development demo seed', () => {
 
     expect(bdfb.deviceType).toBe('BDFB');
     expect(bdfb.rootEquipmentIds).toHaveLength(1);
-    expect(bdfb.pinned).toBe(true);
+    expect(bdfb.pinned).toBe(false);
+
+    const bdfbChassis = await topology.getById(bdfb.rootEquipmentIds[0]!);
+    expect(bdfbChassis?.kind).toBe('EQUIPMENT');
+    if (!bdfbChassis || bdfbChassis.kind !== 'EQUIPMENT') {
+      throw new Error('Expected demo BDFB chassis.');
+    }
+    expect(bdfbChassis.equipmentType).toBe('CHASSIS');
+    expect(bdfbChassis.pinned).toBe(true);
 
     const projection = await new BdfbProjectionService(topology).get(bdfb.id);
     expect(projection?.shelves).toHaveLength(1);

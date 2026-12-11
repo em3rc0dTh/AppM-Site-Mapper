@@ -1129,6 +1129,7 @@
     "releaseFirst": "Libera la ubicación CAS antes de archivar",
     "removeChildren": "Para archivar no debe haber Equipment secundario instalado",
     "equipmentType": "Tipo de Equipment",
+    "additionalIdentification": "Identificación adicional",
     "childMode": "Modo de elementos secundarios",
     "dynamic": "Dinámico",
     "positional": "Posiciones definidas",
@@ -3201,3 +3202,4 @@
     "binaryBytes": "Binario · {count} bytes"
   }
 }
+

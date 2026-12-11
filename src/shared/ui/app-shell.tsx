@@ -232,9 +232,6 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Link className="zip-explore" href="/network">
             {t('explore')} <b>⌄</b>
           </Link>
-          <Link className="zip-warehouse" href="/warehouse">
-            {t('warehouse')}
-          </Link>
           <div className="zip-account-menu" ref={accountMenuRef}>
             <button
               type="button"
@@ -286,3 +283,4 @@ export function AppShell({ children }: { children: ReactNode }) {
     </div>
   );
 }
+

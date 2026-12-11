@@ -22,6 +22,7 @@ import type {
   TopologyNode,
 } from '@/modules/topology/domain/entities';
 import { isAllowedParent, topologySlug } from '@/modules/topology/domain/hierarchy';
+import { canonicalEquipmentPresentation } from '@/modules/topology/domain/equipment-presentation';
 import { initializeCas } from '@/modules/rack/domain/cas';
 import { prepareDeviceRackPlacement } from '@/modules/spatial/application/bdfb-automatic-placement';
 import type { AssetTemplateSnapshot } from '@/modules/warehouse/domain/template';
@@ -390,6 +391,10 @@ export class TopologyService {
             !['AUTO', 'INLINE', 'SUMMARY'].includes(input.presentation.childrenVisibility))
         )
           return failure('INVALID_EQUIPMENT_PRESENTATION');
+        const presentation = canonicalEquipmentPresentation(
+          equipmentType,
+          input.presentation ?? input.template?.presentation,
+        );
         const deviceId = parent.kind === 'DEVICE' ? parent.id : parent.deviceId;
         const defaultAccessPorts: readonly AccessPort[] =
           equipmentType === 'CIRCUIT_BREAKER' && !input.accessPorts?.length
@@ -417,9 +422,7 @@ export class TopologyService {
           childMode,
           children,
           ...(telemetryPointPrefix ? { telemetryPointPrefix } : {}),
-          ...((input.presentation ?? input.template?.presentation)
-            ? { presentation: { ...(input.presentation ?? input.template!.presentation!) } }
-            : {}),
+          presentation,
           accessPorts: structuredClone(
             input.accessPorts?.length ? input.accessPorts : defaultAccessPorts,
           ),
@@ -610,19 +613,20 @@ export class TopologyService {
     )
       return failure('INVALID_TELEMETRY_POINT_PREFIX');
     const telemetryPointPrefix = normalizedTelemetryPointPrefix(configuredPrefix);
-    const presentation = input.presentation ?? node.presentation;
+    const requestedPresentation = input.presentation ?? node.presentation;
     if (
-      presentation &&
-      (!['ROW', 'COLUMN'].includes(presentation.direction) ||
+      requestedPresentation &&
+      (!['ROW', 'COLUMN'].includes(requestedPresentation.direction) ||
         !(
-          presentation.maxPerLine === null ||
-          (Number.isInteger(presentation.maxPerLine) &&
-            presentation.maxPerLine >= 1 &&
-            presentation.maxPerLine <= 256)
+          requestedPresentation.maxPerLine === null ||
+          (Number.isInteger(requestedPresentation.maxPerLine) &&
+            requestedPresentation.maxPerLine >= 1 &&
+            requestedPresentation.maxPerLine <= 256)
         ) ||
-        !['AUTO', 'INLINE', 'SUMMARY'].includes(presentation.childrenVisibility))
+        !['AUTO', 'INLINE', 'SUMMARY'].includes(requestedPresentation.childrenVisibility))
     )
       return failure('INVALID_EQUIPMENT_PRESENTATION');
+    const presentation = canonicalEquipmentPresentation(equipmentType, requestedPresentation);
     const occupied = node.children.filter((childId): childId is string => childId !== null);
     let children: readonly (string | null)[];
 
@@ -680,7 +684,7 @@ export class TopologyService {
       equipmentType,
       childMode,
       children,
-      ...(presentation ? { presentation: { ...presentation } } : {}),
+      presentation,
       accessPorts,
       ...(telemetryPointPrefix ? { telemetryPointPrefix } : {}),
       ...(serialNumber ? { serialNumber } : {}),

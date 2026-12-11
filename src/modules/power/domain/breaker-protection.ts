@@ -39,6 +39,10 @@ export interface BreakerProtectionPatchInput {
   readonly verificationConfirmed?: boolean;
 }
 
+export interface BreakerPolicyRemovalInput {
+  readonly expectedRevision: number;
+}
+
 const SOURCES: readonly BreakerRatingSource[] = [
   'PROVISIONAL_STANDARD',
   'FIELD_SURVEY',
@@ -163,6 +167,17 @@ export function parseBreakerProtectionInput(value: unknown): BreakerProtectionIn
   };
 }
 
+export function parseBreakerPolicyRemovalInput(value: unknown): BreakerPolicyRemovalInput {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('INVALID_BREAKER_LIMITS');
+  }
+  const body = value as Record<string, unknown>;
+  if (Object.keys(body).some((key) => key !== 'expectedRevision')) {
+    throw new Error('INVALID_BREAKER_LIMITS');
+  }
+  return { expectedRevision: parseRevision(body.expectedRevision) };
+}
+
 export function parseBreakerProtectionPatchInput(value: unknown): BreakerProtectionPatchInput {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('INVALID_BREAKER_LIMITS');
@@ -252,3 +267,4 @@ export function readBreakerProtection(
     updatedBy: typeof stored.updatedBy === 'string' ? stored.updatedBy : '',
   };
 }
+

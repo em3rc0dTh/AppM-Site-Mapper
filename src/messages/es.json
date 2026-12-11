@@ -2569,7 +2569,10 @@
       "firstPage": "Primera página",
       "nextPage": "Siguiente página",
       "pageSizeNote": "50 eventos por página · fechas UTC",
-      "previousPage": "Página anterior"
+      "previousPage": "Página anterior",
+      "enableDesktopNotifications": "Activar alertas de escritorio",
+      "desktopNotificationsEnabled": "Alertas de escritorio activadas",
+      "desktopNotificationsBlocked": "Alertas de escritorio bloqueadas"
     },
     "detail": {
       "loading": "Cargando alarma…",

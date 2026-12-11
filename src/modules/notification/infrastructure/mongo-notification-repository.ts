@@ -38,9 +38,17 @@ export class MongoNotificationRepository implements NotificationRepository {
     leaseUntil: string,
   ): Promise<readonly NotificationDelivery[]> {
     const filter: Filter<DeliveryDocument> = {
-      state: { $in: ['PENDING', 'RETRYING'] },
-      nextAttemptAt: { $lte: now },
-      $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }],
+      $or: [
+        {
+          state: { $in: ['PENDING', 'RETRYING'] },
+          nextAttemptAt: { $lte: now },
+          $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }],
+        },
+        {
+          state: 'DISPATCHING',
+          leaseUntil: { $lte: now },
+        },
+      ],
     };
     const candidates = await this.deliveries
       .find(filter)
@@ -50,13 +58,21 @@ export class MongoNotificationRepository implements NotificationRepository {
     const claimed: NotificationDelivery[] = [];
 
     for (const candidate of candidates) {
+      const claimFilter: Filter<DeliveryDocument> =
+        candidate.state === 'DISPATCHING'
+          ? {
+              id: candidate.id,
+              state: 'DISPATCHING',
+              leaseUntil: candidate.leaseUntil,
+            }
+          : {
+              id: candidate.id,
+              state: candidate.state,
+              nextAttemptAt: candidate.nextAttemptAt,
+              $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }],
+            };
       const result = await this.deliveries.updateOne(
-        {
-          id: candidate.id,
-          state: candidate.state,
-          nextAttemptAt: candidate.nextAttemptAt,
-          $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }],
-        },
+        claimFilter,
         {
           $set: {
             state: 'DISPATCHING',

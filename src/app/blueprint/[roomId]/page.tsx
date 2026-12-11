@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { RoomLayoutEditor } from '@/components/blueprint/room-layout-editor';
 import { DeleteEntityControl } from '@/components/topology/delete-entity-control';
 import { readLayoutDraft } from '@/modules/spatial/application/layout-editor-service';
-import { TelemetryLens } from '@/components/telemetry/telemetry-lens';
 import { notFound, redirect } from 'next/navigation';
 import { getTranslations } from 'next-intl/server';
 
@@ -56,9 +55,6 @@ export default async function BlueprintPage({
         href: await topology.buildDeepLink(entry.id),
       })),
   );
-  const inventory = (
-    await Promise.all(result.value.racks.map((r) => repository.listChildren(r.id)))
-  ).flat();
   const root = trail[0];
   const tree = root ? await topology.buildNavigationTree(root.id) : null;
   const canWrite = hasPermission(auth.value.role, 'topology:write');
@@ -114,7 +110,6 @@ export default async function BlueprintPage({
             }
           />
 
-          <TelemetryLens label={result.value.room.name} entityIds={inventory.map((n) => n.id)} />
           {draft && (
             <RoomLayoutEditor
               key={`${roomId}:${query.rack ?? ''}:${query.bay ?? ''}:${query.position ?? ''}`}

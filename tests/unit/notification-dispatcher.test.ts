@@ -117,4 +117,35 @@ describe('notification dispatcher', () => {
     expect(ok.calls).toBe(1);
     expect(retry.calls).toBe(2);
   });
+
+  it('reclaims a dispatch whose worker lease expired after a crash', async () => {
+    const repository = new MemoryNotificationRepository();
+    const dispatcher = new NotificationDispatcher(
+      repository,
+      new Map([['ok', new FakeConnector('ok', [{ status: 'delivered' }])]]),
+      {
+        ...config(),
+        connectors: [{ id: 'ok', type: 'WEBHOOK', url: 'http://127.0.0.1/ok' }],
+        routes: { CRITICAL: ['ok'], WARNING: [], INFO: [] },
+      },
+      () => new Date('2026-12-11T15:00:00.000Z'),
+    );
+
+    await dispatcher.publishTransition(occurrence, transition);
+    const firstClaim = await repository.claimDue(
+      '2026-12-11T15:00:00.000Z',
+      1,
+      '2026-12-11T15:00:30.000Z',
+    );
+    expect(firstClaim[0]?.state).toBe('DISPATCHING');
+    expect(firstClaim[0]?.attempt).toBe(1);
+
+    const reclaimed = await repository.claimDue(
+      '2026-12-11T15:00:31.000Z',
+      1,
+      '2026-12-11T15:01:01.000Z',
+    );
+    expect(reclaimed[0]?.id).toBe(firstClaim[0]?.id);
+    expect(reclaimed[0]?.attempt).toBe(2);
+  });
 });

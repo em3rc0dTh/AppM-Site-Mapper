@@ -30,9 +30,9 @@ interface Event {
   revision?: number;
   changedFields?: readonly string[];
   before: BreakerProtection | null;
-  after: BreakerProtection;
+  after: BreakerProtection | null;
   beforePolicy: { assertAboveA: number; clearBelowA: number } | null;
-  afterPolicy: { assertAboveA: number; clearBelowA: number };
+  afterPolicy: { assertAboveA: number; clearBelowA: number } | null;
 }
 
 const sourceOptions: readonly BreakerRatingSource[] = [
@@ -163,6 +163,33 @@ export function BreakerLimitEditor({
       cancelled = true;
     };
   }, [prefix]);
+
+  async function removePolicy() {
+    if (!data?.canEdit || !data.policy || saving) return;
+    if (!window.confirm(t('removePolicyConfirm'))) return;
+
+    setSaving(true);
+    setError(null);
+    try {
+      const response = await fetch(prefix, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedRevision: data.revision }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'REMOVE_FAILED');
+
+      const next = { ...(payload as LimitsView), canEdit: data.canEdit };
+      setData(next);
+      loadForm(next);
+      const audit = await fetch(prefix + '/history', { cache: 'no-store' });
+      if (audit.ok) setHistory(((await audit.json()) as { history: Event[] }).history);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'REMOVE_FAILED');
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -380,9 +407,21 @@ export function BreakerLimitEditor({
                   ) : null}
                   {error ? <p role="alert">{error}</p> : null}
                   {data.canEdit ? (
-                    <button type="submit" disabled={saving || !rating || !assertAt || !clearAt}>
-                      {saving ? t('saving') : t('save')}
-                    </button>
+                    <>
+                      <button type="submit" disabled={saving || !rating || !assertAt || !clearAt}>
+                        {saving ? t('saving') : t('save')}
+                      </button>
+                      {data.policy ? (
+                        <button
+                          type="button"
+                          className="sm-breaker-remove-policy"
+                          disabled={saving}
+                          onClick={() => void removePolicy()}
+                        >
+                          {t('removePolicy')}
+                        </button>
+                      ) : null}
+                    </>
                   ) : (
                     <p>{t('readOnly')}</p>
                   )}
@@ -400,7 +439,10 @@ export function BreakerLimitEditor({
                         <div>
                           {t('ratingChange', {
                             before: entry.before?.ratedCurrentA ?? t('unset'),
-                            after: entry.after.ratedCurrentA,
+                            after:
+                              entry.after?.ratedCurrentA ??
+                              entry.before?.ratedCurrentA ??
+                              t('unset'),
                           })}
                         </div>
                         <div>
@@ -409,7 +451,7 @@ export function BreakerLimitEditor({
                               entry.beforePolicy?.assertAboveA ??
                               entry.before?.assertAboveA ??
                               t('unset'),
-                            after: entry.after.assertAboveA,
+                            after: entry.after?.assertAboveA ?? t('unset'),
                           })}
                         </div>
                         <div>
@@ -418,7 +460,7 @@ export function BreakerLimitEditor({
                               entry.beforePolicy?.clearBelowA ??
                               entry.before?.clearBelowA ??
                               t('unset'),
-                            after: entry.after.clearBelowA,
+                            after: entry.after?.clearBelowA ?? t('unset'),
                           })}
                         </div>
                       </li>
@@ -435,3 +477,4 @@ export function BreakerLimitEditor({
     </div>
   );
 }
+

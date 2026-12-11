@@ -74,17 +74,14 @@ export class MongoNotificationRepository implements NotificationRepository {
           $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }],
         };
       }
-      const result = await this.deliveries.updateOne(
-        claimFilter,
-        {
-          $set: {
-            state: 'DISPATCHING',
-            leaseUntil,
-            updatedAt: now,
-          },
-          $inc: { attempt: 1 },
+      const result = await this.deliveries.updateOne(claimFilter, {
+        $set: {
+          state: 'DISPATCHING',
+          leaseUntil,
+          updatedAt: now,
         },
-      );
+        $inc: { attempt: 1 },
+      });
       if (result.modifiedCount !== 1) continue;
       const base = withoutMongoId<NotificationDelivery>(candidate);
       claimed.push({

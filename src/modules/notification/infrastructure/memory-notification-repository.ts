@@ -22,9 +22,7 @@ export class MemoryNotificationRepository implements NotificationRepository {
           ((item.state === 'PENDING' || item.state === 'RETRYING') &&
             item.nextAttemptAt <= now &&
             (!item.leaseUntil || item.leaseUntil <= now)) ||
-          (item.state === 'DISPATCHING' &&
-            Boolean(item.leaseUntil) &&
-            item.leaseUntil! <= now),
+          (item.state === 'DISPATCHING' && Boolean(item.leaseUntil) && item.leaseUntil! <= now),
       )
       .sort((a, b) => a.nextAttemptAt.localeCompare(b.nextAttemptAt) || a.id.localeCompare(b.id));
 

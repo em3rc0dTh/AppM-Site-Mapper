@@ -2569,7 +2569,10 @@
       "firstPage": "First page",
       "nextPage": "Next page",
       "pageSizeNote": "50 events per page · UTC dates",
-      "previousPage": "Previous page"
+      "previousPage": "Previous page",
+      "enableDesktopNotifications": "Enable desktop alerts",
+      "desktopNotificationsEnabled": "Desktop alerts enabled",
+      "desktopNotificationsBlocked": "Desktop alerts blocked"
     },
     "detail": {
       "loading": "Loading alarm…",

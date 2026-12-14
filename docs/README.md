@@ -30,7 +30,6 @@ El [guion de presentación](product/MVP-DEMO-ES.md) sirve para mostrar capacidad
 
 **[Contrato de imágenes Docker y bundle offline](release/docker-vps-distribution.md)**: arquitectura por servicio, inventario de imágenes propias y de infraestructura, `docker save/load`, Compose cliente sin compilación, redes/volúmenes, seguridad, actualización, backup/restore y puertas de aceptación. El documento describe **la entrega objetivo**, no un instalador ya certificado; el Compose vigente sigue orientado al laboratorio.
 
-
 ## Alarm Notification Extra
 
 **[Notification Connectors V1](notification-connectors-v1/README.md)** is the canonical documentation package for the optional alarm-delivery extra. It covers the implemented durable outbox, browser alerts, Webhook/Relay, Syslog, SMTP LAN and SNMPv2c adapters, together with security, deployment, operations, commissioning and a standalone UAT addendum. This extra is **outside the closed Telxius baseline/UAT v1.3**.
@@ -68,7 +67,7 @@ Las referencias `CONTRACT.md` en el directorio raíz del repositorio y en `docs/
 | Modbus                     | [Modbus TCP output](telemetry/modbus-tcp-output.md)                                                                     |
 | Operational Console        | [Uso y límites](product/operational-console.md)                                                                         |
 | Usuario, sesión y permisos | [Seguridad](security/authentication.md), [RBAC](security/rbac-matrix.md)                                                |
-| Alarmas / notificaciones   | [Notification Connectors V1](notification-connectors-v1/README.md)                                                       |
+| Alarmas / notificaciones   | [Notification Connectors V1](notification-connectors-v1/README.md)                                                      |
 | CI y calidad               | [Estrategia de pruebas](testing/strategy.md)                                                                            |
 | Field commissioning        | [Hardware real / MQTT / SNMP / Metasys](field/README.md)                                                                |
 | Portabilidad / release     | [Portability & Real Equipment Commissioning](release/portability-hardening.md)                                          |

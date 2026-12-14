@@ -29,13 +29,13 @@ Each alarm transition creates an independent delivery per routed connector.
 
 States:
 
-~~~text
+```text
 PENDING
 DISPATCHING
 RETRYING
 DELIVERED
 FAILED
-~~~
+```
 
 Worker claims use expiring leases. A process interruption during DISPATCHING can be recovered after lease expiry. Delivery is therefore at-least-once and receivers should deduplicate with stable delivery/event identifiers.
 
@@ -43,9 +43,9 @@ Worker claims use expiring leases. A process interruption during DISPATCHING can
 
 External connector delivery is disabled by default.
 
-~~~text
+```text
 NOTIFICATIONS_ENABLED=false
-~~~
+```
 
 Connector definitions use NOTIFICATION_CONNECTORS_JSON and severity routes use NOTIFICATION_ROUTES_JSON. Secret values remain in separately named environment variables.
 

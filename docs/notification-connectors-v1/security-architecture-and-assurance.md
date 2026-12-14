@@ -15,7 +15,7 @@ Primary security properties:
 
 ## 2. Trust boundaries
 
-~~~mermaid
+```mermaid
 flowchart LR
     OT["SiteMapper / OT"] -->|"approved outbound event"| LAN["Customer LAN endpoint"]
     OT -->|"HTTPS only"| DMZ["Optional Relay / DMZ"]
@@ -23,7 +23,7 @@ flowchart LR
 
     WAN -. "DENY direct ingress" .-> OT
     DMZ -. "DENY new session" .-> OT
-~~~
+```
 
 For an External Relay profile, the desired firewall property is **no initiation from Relay toward SiteMapper**. TCP response traffic for a SiteMapper-initiated session is expected.
 
@@ -102,9 +102,9 @@ SNMPv2c is community-based and unencrypted. Production use requires explicit ack
 
 When configured, x-sitemapper-signature contains:
 
-~~~text
+```text
 sha256=<hex HMAC-SHA256 over the exact JSON body>
-~~~
+```
 
 The receiver must calculate the HMAC over the raw request body before parsing/re-serializing JSON.
 

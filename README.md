@@ -18,7 +18,6 @@ python3 scripts/telemetry/estado-laboratorio.py
 
 No reinstales ni reconstruyas el proyecto para volver a entrar. Las cuentas, bases de datos y configuraciones persistentes no se regeneran al hacer `git pull`; el entorno de integración/preproducción necesita sus propios archivos privados y volúmenes originales.
 
-
 ## Alarm Notification Extra · Notification Connectors V1
 
 **[Paquete completo del Alarm Extra](docs/notification-connectors-v1/README.md)** — rama canónica de revisión: <code>feat/notification-connectors-v1</code>. Incluye outbox durable, notificaciones de escritorio, Webhook/Relay, Syslog, SMTP LAN y SNMPv2c, además de descripción de sistema, seguridad, despliegue, operación, commissioning y UAT independiente. Este extra permanece fuera del baseline/UAT cerrado de Telxius.

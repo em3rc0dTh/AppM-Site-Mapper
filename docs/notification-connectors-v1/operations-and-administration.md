@@ -27,9 +27,9 @@ If permission is denied, browser settings must be used to change the site permis
 
 Authenticated users with alarms:read can request:
 
-~~~text
+```text
 GET /api/notifications
-~~~
+```
 
 Expected top-level information:
 
@@ -162,9 +162,9 @@ After an application restart:
 
 Set:
 
-~~~text
+```text
 NOTIFICATIONS_ENABLED=false
-~~~
+```
 
 and restart through the approved deployment procedure.
 

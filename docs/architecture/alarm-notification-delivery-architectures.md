@@ -9,7 +9,6 @@
 
 ---
 
-
 > **Estado de implementación V1 (2026-12-14):** el diseño ya tiene implementación para Local/Browser, Webhook LAN, Syslog, SMTP LAN, SNMPv2c y el cliente HTTPS hacia un Relay segregado. El Relay servidor, WhatsApp/SMS/Teams, GSM/Out-of-Band y Data Diode permanecen fuera del V1. Para el límite real de software, consultar el paquete As-Built enlazado arriba.
 
 # 1. Contexto

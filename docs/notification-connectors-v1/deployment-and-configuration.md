@@ -4,9 +4,9 @@
 
 Notifications are disabled by default:
 
-~~~text
+```text
 NOTIFICATIONS_ENABLED=false
-~~~
+```
 
 With this value, SiteMapper alarm generation and management continue normally and no external connector delivery is created.
 
@@ -37,7 +37,7 @@ Connector JSON stores the **name of an environment variable**, never the secret 
 
 Example:
 
-~~~json
+```json
 {
   "id": "nms-snmp",
   "type": "SNMP_V2C",
@@ -46,13 +46,13 @@ Example:
   "notificationOid": "1.3.6.1.4.1.99999.1.0.1",
   "baseOid": "1.3.6.1.4.1.99999.1.1"
 }
-~~~
+```
 
 Then:
 
-~~~text
+```text
 NOTIFICATION_SNMP_COMMUNITY=<runtime secret>
-~~~
+```
 
 Do not commit real communities, passwords, bearer tokens or HMAC secrets.
 
@@ -76,7 +76,7 @@ Connector IDs must be unique.
 
 Example:
 
-~~~json
+```json
 {
   "id": "noc-webhook",
   "type": "WEBHOOK",
@@ -84,7 +84,7 @@ Example:
   "timeoutMs": 5000,
   "hmacSecretEnv": "NOTIFICATION_WEBHOOK_HMAC_SECRET"
 }
-~~~
+```
 
 Fields:
 
@@ -101,14 +101,14 @@ In production, an HTTP URL requires NOTIFICATION_HTTP_PLAINTEXT_ACKNOWLEDGE=true
 
 Example:
 
-~~~json
+```json
 {
   "id": "external-relay",
   "type": "RELAY",
   "url": "https://relay.dmz.example:8443/v1/events",
   "hmacSecretEnv": "NOTIFICATION_RELAY_HMAC_SECRET"
 }
-~~~
+```
 
 Requirements:
 
@@ -121,7 +121,7 @@ The Relay endpoint should be reachable from SiteMapper through an explicit firew
 
 Example:
 
-~~~json
+```json
 {
   "id": "soc-syslog",
   "type": "SYSLOG",
@@ -131,7 +131,7 @@ Example:
   "facility": 16,
   "serverName": "siem.internal.example"
 }
-~~~
+```
 
 Fields:
 
@@ -147,7 +147,7 @@ In production, udp or tcp requires NOTIFICATION_SYSLOG_PLAINTEXT_ACKNOWLEDGE=tru
 
 Example:
 
-~~~json
+```json
 {
   "id": "mail-lan",
   "type": "SMTP",
@@ -161,7 +161,7 @@ Example:
   "passwordEnv": "NOTIFICATION_SMTP_PASSWORD",
   "subjectPrefix": "[SiteMapper]"
 }
-~~~
+```
 
 Fields:
 
@@ -177,7 +177,7 @@ In production, security=none requires NOTIFICATION_SMTP_PLAINTEXT_ACKNOWLEDGE=tr
 
 Example:
 
-~~~json
+```json
 {
   "id": "nms-snmp",
   "type": "SNMP_V2C",
@@ -187,7 +187,7 @@ Example:
   "notificationOid": "1.3.6.1.4.1.99999.1.0.1",
   "baseOid": "1.3.6.1.4.1.99999.1.1"
 }
-~~~
+```
 
 Do not use the example enterprise number in production. The customer or product owner must provide the approved private-enterprise/MIB mapping.
 
@@ -197,13 +197,13 @@ Production SNMPv2c requires NOTIFICATION_SNMP_V2C_ACKNOWLEDGE_PLAINTEXT=true bec
 
 Example:
 
-~~~json
+```json
 {
   "CRITICAL": ["noc-webhook", "soc-syslog", "mail-lan", "nms-snmp"],
   "WARNING": ["soc-syslog", "mail-lan"],
   "INFO": []
 }
-~~~
+```
 
 Every referenced connector ID must exist and be enabled. Unknown route IDs fail configuration validation.
 
@@ -211,9 +211,9 @@ Every referenced connector ID must exist and be enabled. Unknown route IDs fail 
 
 ### LOCAL ONLY
 
-~~~text
+```text
 NOTIFICATIONS_ENABLED=false
-~~~
+```
 
 Browser notifications remain available through the Alarm Center because they mirror the alarm snapshot and do not use the external connector runtime.
 
@@ -257,9 +257,9 @@ The Alarm Engine remains conceptually independent, but production deployment mus
 
 To stop all external notification delivery without modifying alarm rules:
 
-~~~text
+```text
 NOTIFICATIONS_ENABLED=false
-~~~
+```
 
 Restart the SiteMapper application using the normal deployment procedure.
 

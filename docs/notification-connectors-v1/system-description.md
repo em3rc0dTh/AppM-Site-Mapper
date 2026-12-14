@@ -10,7 +10,7 @@ The core invariant is:
 
 ## 2. Implemented architecture
 
-~~~mermaid
+```mermaid
 flowchart LR
     TEL["Telemetry / Operational Inputs"] --> AE["Alarm Engine"]
     AE --> AR["Alarm Repository"]
@@ -27,7 +27,7 @@ flowchart LR
 
     AR --> UI["Alarm Center"]
     UI --> BN["Browser Desktop Alert"]
-~~~
+```
 
 The notification layer is attached at the alarm repository infrastructure boundary. The transition is written to the canonical alarm repository before SiteMapper attempts to enqueue or send an external notification.
 
@@ -67,7 +67,7 @@ The notification layer deliberately does not export the entire SiteMapper topolo
 
 One event can fan out to many connectors. SiteMapper creates one independent delivery record per selected connector.
 
-~~~mermaid
+```mermaid
 stateDiagram-v2
     [*] --> PENDING
     PENDING --> DISPATCHING
@@ -76,7 +76,7 @@ stateDiagram-v2
     DISPATCHING --> RETRYING
     DISPATCHING --> FAILED
     DISPATCHING --> DISPATCHING: lease expired / reclaim
-~~~
+```
 
 The MongoDB collection is notification_deliveries.
 

@@ -4,7 +4,7 @@
 
 The SiteMapper notification event is a JSON-compatible object with this logical form:
 
-~~~json
+```json
 {
   "id": "<alarmOccurrenceId>:<transitionId>",
   "alarmId": "<alarmOccurrenceId>",
@@ -28,7 +28,7 @@ The SiteMapper notification event is a JSON-compatible object with this logical 
   "occurredAt": "2026-12-11T15:00:00.000Z",
   "actorId": "<optional actor>"
 }
-~~~
+```
 
 Optional fields are omitted when no source path, numeric evidence or actor is available.
 
@@ -106,9 +106,9 @@ Firewall/ACL enforcement is an infrastructure responsibility and must be evidenc
 
 SiteMapper emits an RFC 5424-style line:
 
-~~~text
+```text
 <PRI>1 TIMESTAMP HOST sitemapper - ALARM_CODE - JSON_BODY
-~~~
+```
 
 Facility defaults to 16 and is configurable from 0 through 23.
 
@@ -156,9 +156,9 @@ Optional authentication uses SMTP AUTH PLAIN when usernameEnv and passwordEnv ar
 
 The message subject is:
 
-~~~text
+```text
 [SiteMapper] [SEVERITY] ALARM_CODE — SOURCE
-~~~
+```
 
 subjectPrefix may replace [SiteMapper].
 

@@ -1,12 +1,16 @@
 # SiteMapper — Arquitectura de Notificación de Alarmas
 
 **Documento:** Diseño de arquitectura para notificación de alarmas  
-**Estado:** Propuesta / Extra independiente  
+**Estado:** Diseño de referencia / V1 parcialmente implementado  
 **Producto base:** SiteMapper  
 **Relación con Telxius:** Fuera del baseline contractual y fuera del UAT v1.3  
-**Objetivo:** Permitir la notificación de alarmas bajo distintos niveles de conectividad sin exigir acceso a Internet desde SiteMapper.
+**Objetivo:** Permitir la notificación de alarmas bajo distintos niveles de conectividad sin exigir acceso a Internet desde SiteMapper.  
+**As-built V1:** [Notification Connectors V1](../notification-connectors-v1/README.md)
 
 ---
+
+
+> **Estado de implementación V1 (2026-12-14):** el diseño ya tiene implementación para Local/Browser, Webhook LAN, Syslog, SMTP LAN, SNMPv2c y el cliente HTTPS hacia un Relay segregado. El Relay servidor, WhatsApp/SMS/Teams, GSM/Out-of-Band y Data Diode permanecen fuera del V1. Para el límite real de software, consultar el paquete As-Built enlazado arriba.
 
 # 1. Contexto
 

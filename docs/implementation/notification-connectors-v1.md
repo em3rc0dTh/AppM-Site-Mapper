@@ -1,74 +1,73 @@
-# SiteMapper Notification Connectors V1
+# SiteMapper Notification Connectors V1 — Implementation Summary
 
-**Status:** implementation branch only.  
+**Status:** implemented in the general SiteMapper release line.  
+**Canonical review/documentation branch:** feat/notification-connectors-v1  
+**Implementation merge commit:** b4249e35d950033b9900fb7799bfd6d3d67ff0b2  
 **Scope:** general SiteMapper line.  
-**Telxius:** not part of the closed Telxius baseline or UAT v1.3.
+**Telxius:** outside the closed Telxius baseline and UAT v1.3.
+
+The complete documentation package is [docs/notification-connectors-v1/README.md](../notification-connectors-v1/README.md).
 
 ## Runtime boundary
 
 Alarm transitions are canonical first. Notification delivery is attached through an infrastructure decorator around the alarm repository. The transition is persisted before notification delivery is enqueued.
 
-A connector or configuration failure cannot roll back an alarm transition.
+A connector/configuration failure cannot roll back the canonical alarm transition.
 
 ## Implemented software paths
 
-- **Air-gapped local:** existing Alarm Center plus browser desktop notification for new WARNING/CRITICAL alarms when browser permission was already granted.
-- **Customer infrastructure:** Webhook LAN, SNMPv2c Trap, Syslog, SMTP LAN.
-- **WAN Relay:** HTTPS RELAY connector with bearer or HMAC authentication.
-- **Out-of-band GSM / Data Diode:** intentionally not emulated. These require selected hardware and a commissioned device/protocol contract.
+- Air-gapped local: Alarm Center plus explicit-opt-in browser desktop notification for new unacknowledged WARNING/CRITICAL alarms.
+- Customer infrastructure: Webhook LAN, SNMPv2c Trap, Syslog, SMTP LAN.
+- WAN Relay: SiteMapper-side HTTPS RELAY connector with Bearer or HMAC authentication.
+- Out-of-band GSM / Data Diode: not implemented in V1.
 
 ## Durable outbox
 
-MongoDB deployments use the notification_deliveries collection. Memory mode follows the existing development/test-only persistence policy.
+MongoDB deployments use notification_deliveries.
 
-Each canonical alarm transition creates one independent delivery per routed connector.
+Each alarm transition creates an independent delivery per routed connector.
 
-Delivery states are PENDING -> DISPATCHING -> DELIVERED, or RETRYING, or FAILED.
+States:
 
-A failed SMTP delivery does not block SNMP, Syslog, Webhook, Relay, the local Alarm Center, or the canonical alarm itself.
+~~~text
+PENDING
+DISPATCHING
+RETRYING
+DELIVERED
+FAILED
+~~~
 
-Worker claims use expiring leases. If a process dies while a delivery is DISPATCHING, a later worker reclaims it after lease expiry. Delivery therefore follows at-least-once semantics; downstream Webhook/Relay consumers should deduplicate using the stable SiteMapper delivery/event identifiers.
+Worker claims use expiring leases. A process interruption during DISPATCHING can be recovered after lease expiry. Delivery is therefore at-least-once and receivers should deduplicate with stable delivery/event identifiers.
 
 ## Configuration
 
-NOTIFICATIONS_ENABLED=false is the default.
+External connector delivery is disabled by default.
 
-Connector definitions are supplied in NOTIFICATION_CONNECTORS_JSON. Routes are supplied by severity in NOTIFICATION_ROUTES_JSON.
+~~~text
+NOTIFICATIONS_ENABLED=false
+~~~
 
-Secrets are referenced by environment-variable name from connector configuration. Secret values do not enter alarm events or delivery diagnostics.
+Connector definitions use NOTIFICATION_CONNECTORS_JSON and severity routes use NOTIFICATION_ROUTES_JSON. Secret values remain in separately named environment variables.
 
-Example development shape:
-
-    NOTIFICATIONS_ENABLED=true
-    NOTIFICATION_CONNECTORS_JSON=[{"id":"noc-webhook","type":"WEBHOOK","url":"http://10.20.30.15/api/alarms"},{"id":"soc-syslog","type":"SYSLOG","host":"10.20.30.30","port":514,"transport":"udp","facility":16},{"id":"mail-lan","type":"SMTP","host":"10.20.10.15","port":25,"security":"none","from":"sitemapper@client.local","to":["noc@client.local"]},{"id":"nms-snmp","type":"SNMP_V2C","host":"10.20.30.50","port":162,"communityEnv":"NOTIFICATION_SNMP_COMMUNITY","notificationOid":"<commissioned OID>","baseOid":"<commissioned OID>"}]
-    NOTIFICATION_ROUTES_JSON={"CRITICAL":["noc-webhook","soc-syslog","mail-lan","nms-snmp"],"WARNING":["soc-syslog","mail-lan"],"INFO":[]}
-
-The SNMP enterprise/private OID is intentionally not invented by SiteMapper. It must be commissioned for the customer/NMS.
+See [Deployment and Configuration](../notification-connectors-v1/deployment-and-configuration.md).
 
 ## Security
 
-- RELAY requires HTTPS and either bearer-token or HMAC authentication.
-- Production plaintext transports require an explicit acknowledgement environment flag. That flag records an accepted deployment constraint; it does not make plaintext secure.
-- SiteMapper exposes no command ingress through the notification subsystem.
-- HTTP payloads carry the minimum alarm event, not the complete topology or credentials.
-- SMTP credentials, HMAC secrets, bearer tokens and SNMP communities are runtime secrets.
-- Browser notifications never create or acknowledge alarms. They only mirror newly observed active alarms.
+- RELAY requires HTTPS and authentication.
+- Production plaintext transports require explicit acknowledgement flags.
+- The notification subsystem exposes no command ingress.
+- Diagnostics require alarms:read.
+- Secret values are not returned by diagnostics.
+- External delivery failure is isolated from alarm state.
 
-## Diagnostics
+See [Security Architecture and Assurance](../notification-connectors-v1/security-architecture-and-assurance.md).
 
-GET /api/notifications requires alarms:read.
+## Commissioning status
 
-It returns connector identifiers/types and recent delivery states. It does not return connector secrets or event payload contents.
+The adapters are implemented, but each real customer destination still requires endpoint-specific commissioning and UAT. Repository CI does not prove that a customer's NMS, SIEM, SMTP server or Relay is correctly configured.
 
-## Commissioning still required
+See:
 
-No external connector is production-certified merely because the adapter exists.
-
-Before production use:
-
-- SMTP must be tested against the selected mail server.
-- SNMP requires approved enterprise/private OIDs or customer MIB mapping and NMS acceptance.
-- Syslog requires SIEM field mapping and transport agreement.
-- Webhook requires destination/authentication agreement.
-- Relay requires firewall/ACL evidence and trust-boundary validation.
-- GSM/Data Diode require actual hardware selection and protocol validation.
+- [Commissioning and Validation](../notification-connectors-v1/commissioning-and-validation.md)
+- [UAT Addendum](../notification-connectors-v1/uat-acceptance.md)
+- [As-Built and Scope](../notification-connectors-v1/as-built-and-scope.md)

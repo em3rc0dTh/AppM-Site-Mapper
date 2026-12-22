@@ -1,7 +1,7 @@
 import hashlib
 import json
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -86,6 +86,22 @@ def _event_key(sample, energy_identity_id, source_identity, received_at):
             f"fallback:{source_identity}:{energy_identity_id}:"
             f"{received_at.isoformat()}:{source_observed}"
         )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _reused_message_event_key(source_identity, message_id, energy_identity_id, observed_at):
+    # A versioned, unambiguous key for later observations sharing a legacy msgid.
+    material = json.dumps(
+        [
+            "bfdb-message-observation-v2",
+            source_identity,
+            message_id,
+            energy_identity_id,
+            observed_at.astimezone(timezone.utc).isoformat(),
+        ],
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
@@ -435,18 +451,46 @@ def project_energy(
         else None
     )
 
-    existing = conn.execute(
-        """
-        SELECT payload_hash, disposition, energy_delta_kwh
-        FROM telemetry_energy_events
-        WHERE energy_identity_id = %s AND event_key = %s
-        """,
-        (energy_identity_id, event_key),
-    ).fetchone()
+    # Lock the established accumulator before resolving an event-key collision.
+    # Parent/point projections and concurrent retries must share the same decision.
+    row = _state_row(conn, energy_identity_id)
+
+    def event_at(key):
+        return conn.execute(
+            """
+            SELECT payload_hash, disposition, energy_delta_kwh, observed_at
+            FROM telemetry_energy_events
+            WHERE energy_identity_id = %s AND event_key = %s
+            """,
+            (energy_identity_id, key),
+        ).fetchone()
+
+    existing = event_at(event_key)
+    reused_message_id = False
+    if existing and existing[0] != payload_hash:
+        # The field BFDB counter can restart or wrap. Retain the original key
+        # and every historical row. Only a distinct, forward, clock-consistent
+        # source observation may get a scoped alternative key.
+        source_observed = _timestamp(sample.get("sourceObservedAt"))
+        message_id = _text(sample.get("messageId"))
+        if (
+            sample.get("protocol") != "BFDB"
+            or message_id is None
+            or source_observed is None
+            or source_observed != observed_at
+            or observed_at <= existing[3]
+            or abs((integration_at - observed_at).total_seconds()) > 30
+        ):
+            raise CanonicalConflict("CANONICAL_EVENT_CONFLICT")
+        event_key = _reused_message_event_key(
+            source_identity, message_id, energy_identity_id, observed_at
+        )
+        existing = event_at(event_key)
+        reused_message_id = True
+
     if existing:
         if existing[0] != payload_hash:
             raise CanonicalConflict("CANONICAL_EVENT_CONFLICT")
-        row = _state_row(conn, energy_identity_id)
         if row is None:
             raise RuntimeError("canonical energy state missing for committed event")
         return _state_result(
@@ -456,7 +500,17 @@ def project_energy(
             None if existing[2] is None else float(existing[2]),
         )
 
-    row = _state_row(conn, energy_identity_id)
+    # Do not turn delayed/replayed data into new energy merely because the
+    # receipt time is fresh. The original anchor must exist and move forward.
+    if reused_message_id and (
+        row is None
+        or row[3] != source_identity
+        or row[5] is None
+        or row[6] is None
+        or integration_at <= row[5]
+        or observed_at <= row[6]
+    ):
+        raise CanonicalConflict("CANONICAL_EVENT_CONFLICT")
     if row is None:
         _insert_initial_state(conn, energy_identity_id, source_identity)
         row = _state_row(conn, energy_identity_id)

@@ -150,9 +150,7 @@ export function EquipmentCompositionEditor({
           ? null
           : Number(maxPerLine),
       childrenVisibility:
-        visibility === 'INLINE' || visibility === 'SUMMARY'
-          ? visibility
-          : ('AUTO' as const),
+        visibility === 'INLINE' || visibility === 'SUMMARY' ? visibility : ('AUTO' as const),
     };
   }
 
@@ -485,17 +483,14 @@ export function EquipmentCompositionEditor({
               <select
                 name="childMode"
                 value={configurationMode}
-                onChange={(event) =>
-                  setConfigurationMode(event.target.value as EquipmentChildMode)
-                }
+                onChange={(event) => setConfigurationMode(event.target.value as EquipmentChildMode)}
               >
                 <option value="DYNAMIC">{t('dynamic')}</option>
                 <option value="POSITIONAL">{t('positional')}</option>
               </select>
             </label>
           ) : null}
-          {configurationProfile.supportsPresentationLayout &&
-          configurationMode === 'POSITIONAL' ? (
+          {configurationProfile.supportsPresentationLayout && configurationMode === 'POSITIONAL' ? (
             <label>
               {t('childSlots')}
               <input
@@ -512,8 +507,7 @@ export function EquipmentCompositionEditor({
               />
             </label>
           ) : null}
-          {configurationProfile.supportsTelemetryPrefix &&
-          configurationMode === 'POSITIONAL'
+          {configurationProfile.supportsTelemetryPrefix && configurationMode === 'POSITIONAL'
             ? telemetryPrefixField(equipment.telemetryPointPrefix ?? '')
             : null}
           {configurationProfile.supportsPresentationLayout ? (
@@ -522,9 +516,7 @@ export function EquipmentCompositionEditor({
                 {t('direction')}
                 <select
                   value={layoutDirection}
-                  onChange={(event) =>
-                    setLayoutDirection(event.target.value as 'ROW' | 'COLUMN')
-                  }
+                  onChange={(event) => setLayoutDirection(event.target.value as 'ROW' | 'COLUMN')}
                 >
                   <option value="ROW">{t('row')}</option>
                   <option value="COLUMN">{t('column')}</option>
@@ -774,9 +766,7 @@ export function EquipmentCompositionEditor({
                 <select
                   name="childMode"
                   value={oneOffChildMode}
-                  onChange={(event) =>
-                    setOneOffChildMode(event.target.value as EquipmentChildMode)
-                  }
+                  onChange={(event) => setOneOffChildMode(event.target.value as EquipmentChildMode)}
                 >
                   <option value="DYNAMIC">{t('dynamic')}</option>
                   <option value="POSITIONAL">{t('positionalShort')}</option>
@@ -784,8 +774,8 @@ export function EquipmentCompositionEditor({
               </label>
             ) : null}
 
-            {(guidedProfile.requiresChildCapacity ||
-              (guidedProfile.configurableChildMode && oneOffChildMode === 'POSITIONAL')) ? (
+            {guidedProfile.requiresChildCapacity ||
+            (guidedProfile.configurableChildMode && oneOffChildMode === 'POSITIONAL') ? (
               <label>
                 {t('childSlots')}
                 <input

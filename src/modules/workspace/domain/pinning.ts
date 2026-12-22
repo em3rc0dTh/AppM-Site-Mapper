@@ -3,8 +3,8 @@ import type { EquipmentNode, TopologyNode } from '@/modules/topology/domain/enti
 export function isChassisPinTarget(node: TopologyNode | null | undefined): node is EquipmentNode {
   return Boolean(
     node &&
-      node.kind === 'EQUIPMENT' &&
-      node.lifecycle === 'ACTIVE' &&
-      node.equipmentType === 'CHASSIS',
+    node.kind === 'EQUIPMENT' &&
+    node.lifecycle === 'ACTIVE' &&
+    node.equipmentType === 'CHASSIS',
   );
 }

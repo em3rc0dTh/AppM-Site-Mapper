@@ -38,9 +38,9 @@ describe('S01 breaker protection contract', () => {
     expect(parseBreakerPolicyRemovalInput({ expectedRevision: 7 })).toEqual({
       expectedRevision: 7,
     });
-    expect(() =>
-      parseBreakerPolicyRemovalInput({ expectedRevision: 7, tamper: true }),
-    ).toThrow('INVALID_BREAKER_LIMITS');
+    expect(() => parseBreakerPolicyRemovalInput({ expectedRevision: 7, tamper: true })).toThrow(
+      'INVALID_BREAKER_LIMITS',
+    );
   });
 
   it('requires a non-empty partial change set', () => {

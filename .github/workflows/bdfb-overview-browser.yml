@@ -1,0 +1,181 @@
+name: BDFB overview browser acceptance
+
+on:
+  push:
+    branches:
+      - 'feat/bdfb-overview-operation-recovery'
+  pull_request:
+    paths:
+      - 'src/app/topology/**'
+      - 'src/components/workspace/bdfb-overview-stage.tsx'
+      - 'src/components/power/bdfb-telemetry-inspector.tsx'
+      - 'scripts/ci/bdfb-overview-browser.mjs'
+      - '.github/workflows/bdfb-overview-browser.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      COMPOSE_PROJECT_NAME: bdfbbrowser-${{ github.run_id }}-${{ github.run_attempt }}
+      BDFB_BROWSER_EMAIL: integration@site-mapper.local
+      BDFB_BROWSER_PASSWORD: Seed01-Integration-Only!2026
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Start existing isolated controlled integration stack
+        run: |
+          docker compose --env-file infra/integration/integration.env \
+            -f docker-compose.telemetry.yml -f docker-compose.integration.yml up -d --build
+
+      - name: Wait for controlled seed and isolated admin bootstrap
+        run: |
+          set -eu
+          dc() {
+            docker compose --env-file infra/integration/integration.env \
+              -f docker-compose.telemetry.yml \
+              -f docker-compose.integration.yml "$@"
+          }
+
+          for i in $(seq 1 90); do
+            bootstrap_id="$(dc ps -aq integration-bootstrap)"
+            if [ -n "$bootstrap_id" ]; then
+              code="$(docker inspect -f '{{.State.ExitCode}}' "$bootstrap_id" 2>/dev/null || echo 99)"
+              state="$(docker inspect -f '{{.State.Status}}' "$bootstrap_id" 2>/dev/null || echo missing)"
+              if [ "$state" = "exited" ] && [ "$code" = "0" ]; then
+                break
+              fi
+              if [ "$state" = "exited" ] && [ "$code" != "0" ]; then
+                echo "INTEGRATION_BOOTSTRAP_FAILED exit=$code"
+                dc logs --tail 100 integration-bootstrap || true
+                exit 1
+              fi
+            fi
+            if [ "$i" = "90" ]; then
+              echo "INTEGRATION_BOOTSTRAP_TIMEOUT"
+              exit 1
+            fi
+            sleep 2
+          done
+
+      - name: Require all three SNMP collectors accepted and persisted
+        run: |
+          set -eu
+          dc() {
+            docker compose               --env-file infra/integration/integration.env               -f docker-compose.telemetry.yml               -f docker-compose.integration.yml "$@"
+          }
+
+          for service in snmp-collector-qdf2 snmp-collector-qdf4 snmp-collector-qdf5; do
+            for i in $(seq 1 45); do
+              if dc logs --no-color "$service" 2>&1 | grep -q 'snmp.poll.accepted'; then
+                break
+              fi
+              if [ "$i" = "45" ]; then
+                echo "No accepted SNMP poll from $service"
+                exit 1
+              fi
+              sleep 2
+            done
+          done
+
+          for i in $(seq 1 45); do
+            rows="$(dc exec -T timescaledb psql -U site_mapper -d site_mapper_telemetry -Atc               "SELECT count(*) FROM telemetry_entity_samples WHERE target_type='ACCESS_PORT' AND source_identity LIKE 'INT-SNMP-QDF-%';"               2>/dev/null || echo 0)"
+            if [ "${rows:-0}" -gt 0 ]; then
+              echo "SNMP_HISTORY_ROWS=$rows"
+              break
+            fi
+            if [ "$i" = "45" ]; then exit 1; fi
+            sleep 2
+          done
+
+      - name: Require SNMP trap spool delivery and industrial history
+        run: |
+          set -eu
+          dc() {
+            docker compose               --env-file infra/integration/integration.env               -f docker-compose.telemetry.yml               -f docker-compose.integration.yml "$@"
+          }
+
+          for i in $(seq 1 45); do
+            if dc logs --no-color snmp-traps 2>&1 | grep -q '"event":"trap.delivery.committed"'; then
+              break
+            fi
+            if [ "$i" = "45" ]; then
+              echo "No committed controlled SNMP trap delivery"
+              exit 1
+            fi
+            sleep 2
+          done
+
+          mongo_events="$(dc exec -T mongodb mongosh --quiet seed-01 --eval '
+            print(db.industrial_events.countDocuments({sourceIdentity:"INT-TRAP-QDF-2",protocol:"SNMP"}));
+          ' | tail -n 1)"
+          if [ "${mongo_events:-0}" -lt 1 ]; then
+            echo "No industrial Mongo trap events"
+            exit 1
+          fi
+          echo "SNMP_TRAP_MONGO_EVENTS=$mongo_events"
+
+          for i in $(seq 1 45); do
+            rows="$(dc exec -T timescaledb psql -U site_mapper -d site_mapper_telemetry -Atc               "SELECT count(*) FROM industrial_observations WHERE source_identity='INT-TRAP-QDF-2' AND protocol='SNMP';"               2>/dev/null || echo 0)"
+            if [ "${rows:-0}" -gt 0 ]; then
+              echo "SNMP_TRAP_TIMESCALE_ROWS=$rows"
+              break
+            fi
+            if [ "$i" = "45" ]; then
+              echo "No industrial Timescale trap observations"
+              exit 1
+            fi
+            sleep 2
+          done
+
+      - name: Resolve controlled seed identities for browser
+        run: |
+          set -eu
+          cases="$(docker compose --env-file infra/integration/integration.env \
+            -f docker-compose.telemetry.yml -f docker-compose.integration.yml \
+            exec -T mongodb mongosh --quiet seed-01 --eval '
+              const c=db.topology_nodes;
+              const cases=["QDF-2","QDF-4","QDF-5"].map(qdf=>{
+                const d=c.findOne({kind:"DEVICE",deviceType:"BDFB",name:"BDFB "+qdf,lifecycle:"ACTIVE"});
+                const p=c.findOne({kind:"EQUIPMENT",equipmentType:"PANEL",name:"A3",deviceId:d.id,lifecycle:"ACTIVE"});
+                const b=c.findOne({kind:"EQUIPMENT",equipmentType:"CIRCUIT_BREAKER",deviceId:d.id,lifecycle:"ACTIVE"});
+                const ch=c.findOne({kind:"EQUIPMENT",equipmentType:"CHASSIS",deviceId:d.id,lifecycle:"ACTIVE"});
+                return {qdf,deviceId:d.id,panelId:p.id,breakerId:b.id,chassisId:ch.id};
+              });
+              print(JSON.stringify(cases));
+            ' | tail -n1)"
+          echo "BDFB_CASES=$cases" >> "$GITHUB_ENV"
+
+      - name: Install isolated Chromium
+        run: |
+          npm install --prefix /tmp/bdfb-browser --no-save --no-audit --no-fund playwright@1.56.1
+          /tmp/bdfb-browser/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Test browser navigation, scoped real SNMP and Traps
+        run: node scripts/ci/bdfb-overview-browser.mjs
+
+      - name: Preserve browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bdfb-overview-browser-${{ github.sha }}
+          path: artifacts/bdfb-overview-browser/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          docker compose --env-file infra/integration/integration.env \
+            -f docker-compose.telemetry.yml -f docker-compose.integration.yml logs --no-color --tail=120
+
+      - name: Dispose isolated runner volumes
+        if: always()
+        run: |
+          docker compose --env-file infra/integration/integration.env \
+            -f docker-compose.telemetry.yml -f docker-compose.integration.yml down -v --remove-orphans

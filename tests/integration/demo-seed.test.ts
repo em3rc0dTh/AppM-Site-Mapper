@@ -36,7 +36,9 @@ describe('development demo seed', () => {
 
     expect(bdfb.deviceType).toBe('BDFB');
     expect(bdfb.rootEquipmentIds).toHaveLength(1);
-    expect(bdfb.pinned).toBe(true);
+    expect(bdfb.pinned).toBe(false);
+    const chassis = await topology.getById(bdfb.rootEquipmentIds[0]!);
+    expect(chassis?.kind === 'EQUIPMENT' && chassis.pinned).toBe(true);
 
     const projection = await new BdfbProjectionService(topology).get(bdfb.id);
     expect(projection?.shelves).toHaveLength(1);

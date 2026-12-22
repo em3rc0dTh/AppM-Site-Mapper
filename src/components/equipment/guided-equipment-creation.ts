@@ -1,12 +1,7 @@
 import type { EquipmentChildMode, EquipmentType } from '@/modules/topology/domain/entities';
 
 export type GuidedEquipmentIdentityField =
-  | 'serialNumber'
-  | 'partNumber'
-  | 'aliases'
-  | 'manufacturer'
-  | 'model'
-  | 'category';
+  'serialNumber' | 'partNumber' | 'aliases' | 'manufacturer' | 'model' | 'category';
 
 export interface GuidedEquipmentCreationProfile {
   readonly childMode: EquipmentChildMode;

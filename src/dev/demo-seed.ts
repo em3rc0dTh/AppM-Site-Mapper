@@ -528,9 +528,6 @@ export async function seedDevelopmentDemo(
     'DEVICE',
   );
 
-  await inventory.setPinned(bdfb.id, true);
-  await inventory.setPinned(router.id, true);
-
   const demoBdfb = await ensureDemoBdfbEquipment(topologyRepository, topology, bdfb);
   const chassis = demoBdfb.chassis;
 
@@ -604,6 +601,12 @@ export async function seedDevelopmentDemo(
     const result = await power.create({ sourceAccessPortId, targetAccessPortId, feed, label });
     if (!result.ok) throw new Error('Demo seed could not create power path: ' + result.error);
     return result.value.id;
+  }
+
+  // The workspace pin contract admits active CHASSIS Equipment only.
+  for (const id of [chassis.id, routerEquipment.id]) {
+    const pinned = await inventory.setPinned(id, true);
+    if (!pinned.ok) throw new Error('Demo seed could not pin chassis: ' + pinned.error);
   }
 
   const powerPathIds = [

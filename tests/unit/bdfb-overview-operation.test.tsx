@@ -48,7 +48,10 @@ describe('BDFB general overview operation recovery', () => {
   });
 
   it('wires only BDFB overview to the existing operation inspector', () => {
-    const page = readFileSync(resolve(process.cwd(), 'src/app/topology/[...path]/page.tsx'), 'utf8');
+    const page = readFileSync(
+      resolve(process.cwd(), 'src/app/topology/[...path]/page.tsx'),
+      'utf8',
+    );
     const inspector = readFileSync(
       resolve(process.cwd(), 'src/components/power/bdfb-telemetry-inspector.tsx'),
       'utf8',

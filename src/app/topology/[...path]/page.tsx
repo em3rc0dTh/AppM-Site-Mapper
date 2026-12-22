@@ -1,4 +1,5 @@
 import '@/app/front-01.css';
+import { BdfbOverviewStage } from '@/components/workspace/bdfb-overview-stage';
 import { Front01BdfbSummary } from '@/components/workspace/front-01-bdfb-summary';
 import { Front01BdfbHealth } from '@/components/workspace/front-01-bdfb-health';
 import { ResizableWorkspace } from '@/components/workspace/resizable-workspace';
@@ -15,6 +16,7 @@ import {
   type BreakerPowerBinding,
   type BreakerTelemetryBindingSummary,
 } from '@/components/power/bdfb-chassis';
+import { BdfbTelemetryInspector } from '@/components/power/bdfb-telemetry-inspector';
 import { BdfbPowerTree } from '@/components/power/bdfb-power-tree';
 import { TopologyContextTree } from '@/components/topology/context-tree';
 import { DeleteEntityControl } from '@/components/topology/delete-entity-control';
@@ -474,29 +476,51 @@ export default async function TopologyNodePage({
 
           <div className="operational-stage-body">
             {node.kind === 'DEVICE' && bdfbPresentation ? (
-              <section className="front01-stage">
-                <div className="front01-stage-heading-row">
-                  <h1 className="front01-stage-heading">
-                    {t('physicalViewHeading', {
-                      name: node.name.replace(/^BDFB\s+/i, ''),
-                    })}
-                  </h1>
+              <BdfbOverviewStage
+                key={node.id}
+                isGeneralView={!query.panel && !query.breaker}
+                canReadTelemetry={hasPermission(auth.value.role, 'telemetry:read')}
+                compactHeading={mk2PhysicalBdfb}
+                label={t('views')}
+                physicalHeading={t('physicalViewHeading', {
+                  name: node.name.replace(/^BDFB\s+/i, ''),
+                })}
+                operationHeading={node.name}
+                headingStatus={
                   <Front01BdfbHealth
                     deviceId={node.id}
                     installedEquipmentIds={installedBreakerIds}
                   />
-                </div>
-                <BdfbChassis
-                  key={query.panel ?? 'bdfb-overview'}
-                  device={node}
-                  presentation={bdfbPresentation}
-                  {...(query.panel ? { activePanelId: query.panel } : {})}
-                  powerBindings={bdfbPowerBindings}
-                  telemetryBindings={bdfbTelemetryBindings}
-                  declaredDestinations={declaredBdfbDestinations}
-                  canWritePower={canWritePower}
-                />
-              </section>
+                }
+                physical={
+                  <BdfbChassis
+                    key={query.panel ?? 'bdfb-overview'}
+                    device={node}
+                    presentation={bdfbPresentation}
+                    {...(query.panel ? { activePanelId: query.panel } : {})}
+                    powerBindings={bdfbPowerBindings}
+                    telemetryBindings={bdfbTelemetryBindings}
+                    declaredDestinations={declaredBdfbDestinations}
+                    canWritePower={canWritePower}
+                  />
+                }
+                operation={
+                  <BdfbTelemetryInspector
+                    mode="operation"
+                    node={node}
+                    presentation={bdfbPresentation}
+                    location={trail
+                      .filter((item) => item.kind === 'SITE' || item.kind === 'STRUCTURE')
+                      .map((item) => item.name)
+                      .join(' / ')}
+                    feeds={bdfbPowerBindings.flatMap((binding) =>
+                      binding.feed ? [binding.feed] : [],
+                    )}
+                    mappedBreakerCount={mappedBdfbBreakerCount}
+                    descendantEquipmentIds={bdfbEquipment.map((equipment) => equipment.id)}
+                  />
+                }
+              />
             ) : node.kind === 'DEVICE' && node.deviceType === 'BDFB' ? (
               <section className="zip-bdfb-recovery-state" role="status">
                 <div>
